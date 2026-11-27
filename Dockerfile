@@ -13,6 +13,7 @@ COPY --from=builder /build/build /app/build
 COPY --from=builder /build/backend/open_webui/utils/middleware.py /app/backend/open_webui/utils/middleware.py
 COPY --from=builder /build/backend/open_webui/utils/character_personality.py /app/backend/open_webui/utils/character_personality.py
 COPY --from=builder /build/backend/open_webui/utils/chat_instructions.py /app/backend/open_webui/utils/chat_instructions.py
+COPY --from=builder /build/backend/open_webui/utils/user_turn_narration.py /app/backend/open_webui/utils/user_turn_narration.py
 COPY --from=builder /build/backend/open_webui/utils/task.py /app/backend/open_webui/utils/task.py
 COPY --from=builder /build/backend/open_webui/utils/tools.py /app/backend/open_webui/utils/tools.py
 # Patch tools.py — add has_tool_server_access stub (referenced by middleware.py but missing from fork)

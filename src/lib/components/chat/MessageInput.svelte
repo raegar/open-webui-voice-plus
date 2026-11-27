@@ -79,6 +79,7 @@
 	import GlobeAlt from '../icons/GlobeAlt.svelte';
 	import Photo from '../icons/Photo.svelte';
 	import VideoCamera from '../icons/VideoCamera.svelte';
+	import BookOpen from '../icons/BookOpen.svelte';
 	import Wrench from '../icons/Wrench.svelte';
 	import Sparkles from '../icons/Sparkles.svelte';
 
@@ -141,6 +142,9 @@
 
 	export let webSearchEnabled = false;
 	export let codeInterpreterEnabled = false;
+	// Kept in the chat's params by Chat.svelte, so unlike the toggles above it is not
+	// part of the saved input draft.
+	export let narrateUserTurn = false;
 
 	let imageGenerationModels: { id: string; name: string }[] = [];
 
@@ -1645,6 +1649,7 @@
 											bind:imageGenerationEnabled
 											bind:videoGenerationEnabled
 											bind:codeInterpreterEnabled
+											bind:narrateUserTurn
 											closeOnOutsideClick={integrationsMenuCloseOnOutsideClick}
 											onShowValves={(e) => {
 												const { type, id } = e;
@@ -1748,6 +1753,22 @@
 												</Tooltip>
 											{/if}
 										{/each}
+
+										{#if narrateUserTurn === true}
+											<Tooltip content={$i18n.t('Narrate my turn')} placement="top">
+												<button
+													on:click|preventDefault={() => (narrateUserTurn = false)}
+													type="button"
+													aria-label={$i18n.t('Stop narrating my turn')}
+													class="group p-[7px] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-600/10 border border-sky-200/40 dark:border-sky-500/20"
+												>
+													<BookOpen className="size-4" strokeWidth="1.75" />
+													<div class="hidden group-hover:block">
+														<XMark className="size-4" strokeWidth="1.75" />
+													</div>
+												</button>
+											</Tooltip>
+										{/if}
 
 										{#if webSearchEnabled}
 											<Tooltip content={$i18n.t('Web Search')} placement="top">

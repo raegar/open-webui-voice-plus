@@ -122,6 +122,12 @@ from open_webui.utils.chat_instructions import (
     get_stored_chat_instructions,
     inject_chat_instructions,
 )
+from open_webui.utils.user_turn_narration import (
+    NARRATE_USER_TURN_PARAM,
+    get_player_character_name,
+    get_stored_narrate_user_turn,
+    inject_user_turn_narration,
+)
 from open_webui.utils.response import normalize_usage
 from open_webui.utils.mcp.client import MCPClient
 
@@ -1976,6 +1982,7 @@ def apply_params_to_form_data(form_data, model):
         "reasoning_tags": list,
         "system": str,
         CHAT_INSTRUCTIONS_PARAM: str,
+        NARRATE_USER_TURN_PARAM: bool,
     }
 
     for key in list(params.keys()):
@@ -2107,6 +2114,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     # Read before the params are stripped. None means the caller sent no value at all
     # (the web UI always sends one), so the chat's saved instructions are used instead.
     chat_instructions = (form_data.get("params") or {}).get(CHAT_INSTRUCTIONS_PARAM)
+    # Likewise for the switch that has the reply narrate the user's own turn.
+    narrate_user_turn = (form_data.get("params") or {}).get(NARRATE_USER_TURN_PARAM)
 
     form_data = apply_params_to_form_data(form_data, model)
     log.debug(f"form_data: {form_data}")
@@ -2757,6 +2766,22 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 },
             }
         )
+
+    # Last of all, so the searches and tools above worked from the user's own words:
+    # ask for their turn to be told as part of the scene, when the chat has that on.
+    try:
+        saved_chat = chat_id and user and not chat_id.startswith("local:")
+        if narrate_user_turn is None and saved_chat:
+            narrate_user_turn = get_stored_narrate_user_turn(
+                Chats.get_chat_by_id_and_user_id(chat_id, user.id)
+            )
+        if narrate_user_turn is True:
+            form_data["messages"] = inject_user_turn_narration(
+                form_data["messages"],
+                get_player_character_name(user.id, chat_id) if saved_chat else "",
+            )
+    except Exception:
+        log.exception("Could not ask for the user's turn to be narrated")
 
     return form_data, metadata, events
 

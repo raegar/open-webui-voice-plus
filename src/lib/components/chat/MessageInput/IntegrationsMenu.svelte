@@ -27,6 +27,7 @@
 	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
 	import VideoCamera from '$lib/components/icons/VideoCamera.svelte';
+	import BookOpen from '$lib/components/icons/BookOpen.svelte';
 	import Terminal from '$lib/components/icons/Terminal.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
@@ -50,6 +51,8 @@
 	export let videoGenerationEnabled = false;
 	export let showCodeInterpreterButton = false;
 	export let codeInterpreterEnabled = false;
+	// Per chat: the reply opens by telling the user's own message as part of the scene.
+	export let narrateUserTurn = false;
 
 	export let onShowValves: Function;
 	export let onClose: Function;
@@ -250,6 +253,38 @@
 							<div class=" shrink-0">
 								<Switch
 									state={selectedFilterIds.includes('persistent_memory_filter')}
+									on:change={async () => {
+										await tick();
+									}}
+								/>
+							</div>
+						</button>
+					</Tooltip>
+
+					<Tooltip
+						content={$i18n.t(
+							'Replies open by writing your message into the scene, then carry on as usual. Stays on for this chat.'
+						)}
+						placement="top-start"
+					>
+						<button
+							class="flex w-full justify-between gap-2 items-center px-3 py-1.5 text-sm cursor-pointer rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800/50"
+							aria-pressed={narrateUserTurn === true}
+							on:click={() => {
+								narrateUserTurn = !narrateUserTurn;
+							}}
+						>
+							<div class="flex-1 truncate">
+								<div class="flex flex-1 gap-2 items-center">
+									<div class="shrink-0">
+										<BookOpen className="size-4" strokeWidth="1.5" />
+									</div>
+									<div class=" truncate">{$i18n.t('Narrate my turn')}</div>
+								</div>
+							</div>
+							<div class=" shrink-0">
+								<Switch
+									state={narrateUserTurn === true}
 									on:change={async () => {
 										await tick();
 									}}

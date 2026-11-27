@@ -203,24 +203,42 @@
 
 	// Chat instructions are saved as they are edited, not only when the next reply
 	// finishes, so leaving a chat straight after changing them does not lose the edit.
+	// The "Narrate my turn" switch lives in the same params and is saved the same way.
 	let savedChatInstructions = '';
+	let savedNarrateUserTurn = false;
 	let chatInstructionsSaveTimer: ReturnType<typeof setTimeout> | null = null;
-	$: scheduleChatInstructionsSave(params?.chat_instructions ?? '');
+	let chatInstructionsSaveChatId = '';
+	$: scheduleChatInstructionsSave(
+		params?.chat_instructions ?? '',
+		params?.narrate_user_turn === true
+	);
 
-	const scheduleChatInstructionsSave = (text: string) => {
-		if (text === savedChatInstructions) return;
+	const scheduleChatInstructionsSave = (text: string, narrateUserTurn: boolean) => {
+		if (text === savedChatInstructions && narrateUserTurn === savedNarrateUserTurn) {
+			// Changed and changed straight back in the same chat (a switch flicked on and
+			// off): drop the pending save, or the undone value is the one that is stored.
+			if (chatInstructionsSaveTimer && chatInstructionsSaveChatId === $chatId) {
+				clearTimeout(chatInstructionsSaveTimer);
+				chatInstructionsSaveTimer = null;
+			}
+			return;
+		}
 		const targetChatId = $chatId;
 		if (!targetChatId || targetChatId.startsWith('local:') || $temporaryChatEnabled) return;
 		// Snapshot now: by the time the timer fires the user may be in another chat.
 		const snapshot = { ...params };
 		if (chatInstructionsSaveTimer) clearTimeout(chatInstructionsSaveTimer);
+		chatInstructionsSaveChatId = targetChatId;
 		chatInstructionsSaveTimer = setTimeout(async () => {
 			chatInstructionsSaveTimer = null;
 			try {
 				await updateChatById(localStorage.token, targetChatId, { params: snapshot });
-				if ($chatId === targetChatId) savedChatInstructions = text;
+				if ($chatId === targetChatId) {
+					savedChatInstructions = text;
+					savedNarrateUserTurn = narrateUserTurn;
+				}
 			} catch (error) {
-				toast.error(`Chat instructions could not be saved: ${error}`);
+				toast.error(`Chat settings could not be saved: ${error}`);
 			}
 		}, 800);
 	};
@@ -1227,6 +1245,7 @@
 			? { chat_instructions: $settings.defaultChatInstructions }
 			: {};
 		savedChatInstructions = params?.chat_instructions ?? '';
+		savedNarrateUserTurn = false;
 		taskIds = null;
 		messageQueue = [];
 
@@ -1331,6 +1350,7 @@
 
 				params = chatContent?.params ?? {};
 				savedChatInstructions = params?.chat_instructions ?? '';
+				savedNarrateUserTurn = params?.narrate_user_turn === true;
 				chatFiles = chatContent?.files ?? [];
 
 				autoScroll = true;
@@ -2328,6 +2348,8 @@
 					...params,
 					// Always sent, even empty, so the backend knows not to fall back to the saved copy.
 					chat_instructions: params?.chat_instructions ?? '',
+					// Likewise always a real boolean, on or off.
+					narrate_user_turn: params?.narrate_user_turn === true,
 					stop: getStopTokens()
 				},
 
@@ -2774,6 +2796,11 @@
 		let _chatId = $chatId;
 
 		if (!$temporaryChatEnabled) {
+			// The new chat is created with these, so they are what counts as saved from
+			// here on; otherwise undoing one of them straight away would not be stored.
+			const createdInstructions = params?.chat_instructions ?? '';
+			const createdNarrateUserTurn = params?.narrate_user_turn === true;
+
 			chat = await createNewChat(
 				localStorage.token,
 				{
@@ -2789,6 +2816,9 @@
 				},
 				$selectedFolder?.id
 			);
+
+			savedChatInstructions = createdInstructions;
+			savedNarrateUserTurn = createdNarrateUserTurn;
 
 			_chatId = chat.id;
 			await chatId.set(_chatId);
@@ -3094,6 +3124,7 @@
 									bind:imageGenerationModel
 									bind:codeInterpreterEnabled
 									bind:webSearchEnabled
+									bind:narrateUserTurn={params.narrate_user_turn}
 									bind:atSelectedModel
 									bind:showCommands
 									bind:videoGenerationEnabled
@@ -3170,6 +3201,7 @@
 									bind:imageGenerationModel
 									bind:codeInterpreterEnabled
 									bind:webSearchEnabled
+									bind:narrateUserTurn={params.narrate_user_turn}
 									bind:atSelectedModel
 									bind:showCommands
 									bind:videoGenerationEnabled

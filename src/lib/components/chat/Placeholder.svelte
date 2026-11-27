@@ -58,6 +58,7 @@
 	export let videoGenerationDuration: 3 | 5 | 10 = 3;
 	export let codeInterpreterEnabled = false;
 	export let webSearchEnabled = false;
+	export let narrateUserTurn = false;
 
 	export let onUpload: Function = (e) => {};
 	export let onSelect = (e) => {};
@@ -222,6 +223,7 @@
 					bind:videoGenerationDuration
 					bind:codeInterpreterEnabled
 					bind:webSearchEnabled
+					bind:narrateUserTurn
 					bind:atSelectedModel
 					bind:showCommands
 					bind:dragged
