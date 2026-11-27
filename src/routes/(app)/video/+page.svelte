@@ -182,6 +182,11 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	let lastFrame: FrameAsset | null = null;
 	let referenceImages: FrameAsset[] = [];
 	let drafting = false;
+	// "Suggest changes": notes the prompt model applies to the brief on screen, leaving
+	// the rest of it alone. The brief it replaced is kept for one step of undo.
+	let revisionNotes = '';
+	let revising = false;
+	let revisionUndo: { prompt: string; notes: string } | null = null;
 	let generating = false;
 	let submitting = false;
 	// How many times the currently approved prompt has been sent, and when last. Any edit
@@ -1011,6 +1016,7 @@ Write the final MiniMax H3 production brief now.`
 				}
 			}
 			productionPrompt = draft;
+			revisionUndo = null;
 			draftedStyle = styleForDraft;
 			draftedPov = povForDraft;
 			if (avoidedLeft.length) {
@@ -1052,6 +1058,101 @@ Write the final MiniMax H3 production brief now.`
 		// the brief by much has rewritten it, so keep the original and warn instead.
 		const ratio = repaired.length / Math.max(1, brief.length);
 		return ratio >= 0.8 && ratio <= 1.1 ? repaired : brief;
+	};
+
+	// Appended to the drafting system prompt, so a revision still knows the brief's format.
+	const REVISION_RULES = `
+
+You are now revising a brief that already exists, not drafting a new one. The user message holds the current brief and a list of requested changes. Apply exactly those changes and nothing else: every sentence, tag, timestamp, section and line of dialogue the changes do not touch is carried over word for word. Do not polish, reorder, shorten or re-style untouched text. Where a change makes other parts of the brief inconsistent with it, such as a later shot that relies on something now removed, adjust those parts by the minimum needed. The format rules above and the hard constraints still bind the result; if a requested change would break one, apply it as far as the constraint allows. Output ONLY the complete revised brief, with no commentary and no list of what changed.`;
+
+	const revisePrompt = async () => {
+		const brief = productionPrompt.trim();
+		const notes = revisionNotes.trim();
+		if (!selectedModelId) {
+			toast.error('Select a chat model for prompt drafting.');
+			return;
+		}
+		if (!brief || !notes) return;
+		revising = true;
+		try {
+			const response = await generateOpenAIChatCompletion(localStorage.token, {
+				model: selectedModelId,
+				stream: false,
+				messages: [
+					{
+						role: 'system',
+						content:
+							(workflowMode === 'reference' ? REFERENCE_PROMPT_SYSTEM : TIMELINE_PROMPT_SYSTEM) +
+							REVISION_RULES
+					},
+					{
+						role: 'user',
+						content: `Current production brief:
+---
+${brief}
+---
+
+Requested changes:
+---
+${notes}
+---
+
+Hard constraints:
+- Duration: ${duration} seconds
+- Aspect ratio: ${aspectRatio}
+- Workflow: ${workflowLabel()}
+- Spoken words: ${speechBudget(duration)} at most, counted across every <d> tag combined
+- Shots containing dialogue: ${dialogueShotBudget(duration)} at most
+${
+	sceneCharacters
+		? `
+Reference sheet the brief was drafted from. Consult it only where a requested change needs it, for example to cite the right <Picture N> or <Audio N> tag for someone the change brings in or gives a line to:
+---
+${sceneCharacters}
+---
+`
+		: ''
+}
+Write the complete revised brief now.`
+					}
+				]
+			});
+			const content = response?.choices?.[0]?.message?.content;
+			if (!content || typeof content !== 'string') {
+				throw new Error('The selected model returned an empty prompt.');
+			}
+			let revised = cleanModelPrompt(content);
+			if (!revised) throw new Error('The selected model returned an empty prompt.');
+			if (findAvoidedLooks(revised).length) {
+				try {
+					revised = await removeAvoidedLooks(revised);
+				} catch (error) {
+					console.error(error);
+				}
+			}
+			if (revised === brief) {
+				toast.info('The model returned the prompt unchanged. Try wording the change differently.');
+				return;
+			}
+			revisionUndo = { prompt: productionPrompt, notes: revisionNotes };
+			productionPrompt = revised;
+			revisionNotes = '';
+			promptApproved = false;
+			// Problems with the result show in the live warnings under the prompt.
+			toast.success('Changes applied. Review the prompt, then generate.');
+		} catch (error) {
+			toast.error(`Prompt revision failed: ${error}`);
+		} finally {
+			revising = false;
+		}
+	};
+
+	const undoRevision = () => {
+		if (!revisionUndo) return;
+		productionPrompt = revisionUndo.prompt;
+		revisionNotes = revisionUndo.notes;
+		revisionUndo = null;
+		promptApproved = false;
 	};
 
 	// Shown live under the prompt, so problems are visible before Generate is pressed.
@@ -1492,6 +1593,7 @@ Write the final MiniMax H3 production brief now.`
 						: 'text';
 		selectMode(mode);
 		productionPrompt = video.prompt;
+		revisionUndo = null;
 		promptApproved = false;
 		if (['16:9', '9:16', '1:1'].includes(video.aspect_ratio)) {
 			aspectRatio = video.aspect_ratio as AspectRatio;
@@ -2194,7 +2296,7 @@ Write the final MiniMax H3 production brief now.`
 								: !selectedModelId || !creativeDirection.trim()
 									? 'bg-gray-200 text-gray-500 dark:bg-gray-800 dark:text-gray-500'
 									: 'bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-60'}"
-							disabled={drafting || !selectedModelId || !creativeDirection.trim()}
+							disabled={drafting || revising || !selectedModelId || !creativeDirection.trim()}
 							on:click={draftPrompt}
 						>
 							{drafting
@@ -2236,6 +2338,7 @@ Write the final MiniMax H3 production brief now.`
 						class="min-h-80 w-full resize-y rounded-xl border border-gray-200 bg-transparent p-3 font-mono text-xs leading-5 outline-none focus:border-gray-500 dark:border-gray-700"
 						placeholder="The generated MiniMax H3 production brief will appear here. You can also write one directly."
 						bind:value={productionPrompt}
+						readonly={revising}
 						on:input={markPromptForReview}
 					></textarea>
 					{#if promptLooks.length || promptSpokenWords > promptSpeechBudget}
@@ -2255,6 +2358,47 @@ Write the final MiniMax H3 production brief now.`
 							{/if}
 						</ul>
 					{/if}
+					{#if productionPrompt.trim() || revisionUndo}
+						<div class="mt-4 border-t border-gray-200 pt-4 dark:border-gray-800">
+							<label class="text-sm font-medium" for="revision-notes">Suggest changes</label>
+							<p class="mt-0.5 text-xs text-gray-500">
+								Say what to change and the prompt model rewrites just that, keeping the rest of the
+								prompt as it is. Ctrl+Enter applies.
+							</p>
+							<textarea
+								id="revision-notes"
+								class="mt-2 min-h-16 w-full resize-y rounded-xl border border-gray-200 bg-transparent p-3 text-sm outline-none focus:border-gray-500 dark:border-gray-700"
+								placeholder="e.g. Make the second shot a slow push-in on her face, and drop the last line of dialogue."
+								bind:value={revisionNotes}
+								readonly={revising}
+								on:keydown={(event) => {
+									if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+										event.preventDefault();
+										if (!revising && !drafting) void revisePrompt();
+									}
+								}}
+							></textarea>
+							<div class="mt-2 flex flex-wrap items-center gap-4">
+								<button
+									class="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
+									disabled={revising ||
+										drafting ||
+										!selectedModelId ||
+										!productionPrompt.trim() ||
+										!revisionNotes.trim()}
+									on:click={revisePrompt}
+								>
+									{revising ? 'Applying changes...' : 'Apply changes'}
+								</button>
+								{#if revisionUndo && !revising}
+									<button
+										class="text-sm font-medium text-gray-800 hover:underline dark:text-gray-200"
+										on:click={undoRevision}>Undo last changes</button
+									>
+								{/if}
+							</div>
+						</div>
+					{/if}
 				</section>
 
 				<section class="rounded-2xl border border-gray-200 p-4 dark:border-gray-800">
@@ -2262,7 +2406,7 @@ Write the final MiniMax H3 production brief now.`
 					<div class="mt-4 flex flex-wrap items-center gap-4">
 						<button
 							class="flex w-full max-w-sm items-center justify-center gap-2 rounded-xl bg-black px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-black"
-							disabled={submitting || !productionPrompt.trim() || !framesReady}
+							disabled={submitting || revising || !productionPrompt.trim() || !framesReady}
 							on:click={generateVideo}
 						>
 							<VideoCamera className="size-4.5" strokeWidth="2" />
@@ -2330,7 +2474,9 @@ Write the final MiniMax H3 production brief now.`
 					{:else if !framesReady}
 						<p class="mt-2 text-xs text-amber-600">Attach the required frame images.</p>
 					{:else if !productionPrompt.trim()}
-						<p class="mt-2 text-xs text-gray-500">Draft or write a production prompt to continue.</p>
+						<p class="mt-2 text-xs text-gray-500">
+							Draft or write a production prompt to continue.
+						</p>
 					{/if}
 					<div
 						class="mt-5 border-t border-gray-200 pt-4 text-xs leading-5 text-gray-500 dark:border-gray-800"
