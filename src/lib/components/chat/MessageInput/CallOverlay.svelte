@@ -77,6 +77,21 @@
 
 	let isMuted = false;         // user-toggled mic mute (pauses silence detection)
 
+	// ── Push to talk ─────────────────────────────────────────────────────────
+	// Hands-free records whenever it hears speech and sends after 2s of silence.
+	// Push to talk records only while the talk button (or Space) is held, and sends on
+	// release. The choice is remembered per device.
+	const CALL_MODE_KEY = 'voiceCallMode';
+	let pushToTalk = typeof localStorage !== 'undefined' && localStorage.getItem(CALL_MODE_KEY) === 'ptt';
+	let pttHolding = false;
+	let pttPressedAt = 0;
+	const PTT_MIN_MS = 300;      // shorter presses are taken as accidental taps
+
+	// Each analyseAudio call starts a frame loop and an AudioContext. Only the newest
+	// may run: older loops stop at their next frame and their context is closed.
+	let analyserGeneration = 0;
+	let analyserContext: AudioContext | null = null;
+
 	// Analyser ref so we can share it between startRecording and meter loop
 	let sharedAnalyser = null;
 	let sharedTimeDomainData: Uint8Array = null;
@@ -328,9 +343,65 @@
 		silencePct = 0;
 	};
 
+	// ── Push to talk controls ────────────────────────────────────────────────
+	const setCallMode = (ptt: boolean) => {
+		if (ptt === pushToTalk || pttHolding) return;
+		pushToTalk = ptt;
+		try { localStorage.setItem(CALL_MODE_KEY, ptt ? 'ptt' : 'handsfree'); } catch {}
+		showCountdown = false;
+		silencePct = 0;
+		// Drop anything the other mode had started recording.
+		if (mediaRecorder && mediaRecorder.state === 'recording') {
+			confirmed = false;
+			mediaRecorder.stop();
+		} else {
+			hasStartedSpeaking = false;
+		}
+	};
+
+	const pttStart = () => {
+		if (!pushToTalk || pttHolding || !mediaRecorder || mediaRecorder.state === 'recording') return;
+		pttHolding = true;
+		pttPressedAt = Date.now();
+		hasStartedSpeaking = true;
+		stopAllAudio(); // pressing to talk interrupts the reply, like speaking does hands-free
+		mediaRecorder.start();
+	};
+
+	const pttEnd = () => {
+		if (!pttHolding) return;
+		pttHolding = false;
+		confirmed = Date.now() - pttPressedAt >= PTT_MIN_MS;
+		if (!confirmed) toast.info('Hold the button while you talk, then let go to send.');
+		if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+	};
+
+	const isTypingTarget = (t: EventTarget | null) => {
+		const el = t as HTMLElement | null;
+		return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+	};
+
+	// Desktop: hold Space to talk.
+	const onPttKeyDown = (e: KeyboardEvent) => {
+		if (!$showCallOverlay || !pushToTalk || e.code !== 'Space' || isTypingTarget(e.target)) return;
+		e.preventDefault();
+		if (e.repeat) return;
+		unlockAudioElement(document.getElementById('audioElement') as HTMLAudioElement);
+		pttStart();
+	};
+
+	const onPttKeyUp = (e: KeyboardEvent) => {
+		if (e.code !== 'Space' || !pttHolding) return;
+		e.preventDefault(); // or the focused button would be clicked on release
+		pttEnd();
+	};
+
 	// ── Core audio analysis — replaces the original analyseAudio ────────────
 	const analyseAudio = (stream) => {
+		const loopId = ++analyserGeneration;
+		if (analyserContext) { analyserContext.close().catch(() => {}); }
 		const audioContext = new AudioContext();
+		analyserContext = audioContext;
 		const audioStreamSource = audioContext.createMediaStreamSource(stream);
 		const analyser = audioContext.createAnalyser();
 		analyser.minDecibels = MIN_DECIBELS;
@@ -358,7 +429,7 @@
 
 		const detectSound = () => {
 			const processFrame = () => {
-				if (!mediaRecorder || !$showCallOverlay) return;
+				if (loopId !== analyserGeneration || !mediaRecorder || !$showCallOverlay) return;
 
 				if (assistantSpeaking && !($settings?.voiceInterruption ?? false)) {
 					analyser.maxDecibels = 0;
@@ -426,7 +497,10 @@
 				const hasSound = domainData.some((value) => value > 0);
 				const aboveThreshold = currentDb > thresholdDb;
 
-				if (isMuted) {
+				if (pushToTalk) {
+					// Push to talk: the button starts and stops recording; no voice detection.
+					lastSoundTime = Date.now();
+				} else if (isMuted) {
 					// While muted: keep the frame loop alive but reset silence clock
 					// so we don't auto-send the moment user unmutes
 					lastSoundTime = Date.now();
@@ -449,7 +523,7 @@
 				}
 
 				// ── Adaptive silence detection ────────────────────────────────
-				if (!isMuted && hasStartedSpeaking && !isCalibrating) {
+				if (!pushToTalk && !isMuted && hasStartedSpeaking && !isCalibrating) {
 					const silenceMs = Date.now() - lastSoundTime;
 					if (!aboveThreshold) {
 						// Show countdown and fire when 2000ms of silence
@@ -472,7 +546,8 @@
 				}
 
 				// ── Avatar pulse (reactive vars updated, template uses them) ──
-				const voiceIntensity = (!isCalibrating && !isMuted && aboveThreshold)
+				const voiceActive = pushToTalk ? pttHolding : (!isCalibrating && !isMuted);
+				const voiceIntensity = (voiceActive && aboveThreshold)
 					? Math.min(1, (currentDb - thresholdDb) / 18)
 					: 0;
 
@@ -665,6 +740,8 @@
 			});
 		}
 		model = $models.find((m) => m.id === modelId);
+		window.addEventListener('keydown', onPttKeyDown);
+		window.addEventListener('keyup', onPttKeyUp);
 		startRecording();
 		eventTarget.addEventListener('chat:start', chatStartHandler);
 		eventTarget.addEventListener('chat', chatEventHandler);
@@ -684,6 +761,10 @@
 	});
 
 	onDestroy(async () => {
+		window.removeEventListener('keydown', onPttKeyDown);
+		window.removeEventListener('keyup', onPttKeyUp);
+		analyserGeneration++;
+		if (analyserContext) { analyserContext.close().catch(() => {}); analyserContext = null; }
 		await stopAllAudio();
 		await stopRecordingCallback(false);
 		await stopCamera();
@@ -701,9 +782,9 @@
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <div class="max-w-lg w-full h-full max-h-[100dvh] flex flex-col justify-between"
 	 style="background:#000;position:relative;"
-	 on:touchend={() => unlockAudioElement(document.getElementById('audioElement'))}
-	 on:click={() => unlockAudioElement(document.getElementById('audioElement'))}>
-	<div style="position:absolute;top:8px;right:12px;font-size:9px;letter-spacing:0.05em;color:rgba(255,255,255,0.12);z-index:10;pointer-events:none;">v1.2.0</div>
+	 on:touchend={() => unlockAudioElement(document.getElementById('audioElement') as HTMLAudioElement)}
+	 on:click={() => unlockAudioElement(document.getElementById('audioElement') as HTMLAudioElement)}>
+	<div style="position:absolute;top:8px;right:12px;font-size:9px;letter-spacing:0.05em;color:rgba(255,255,255,0.12);z-index:10;pointer-events:none;">v1.3.0</div>
 
 	<!-- ── Status top ─────────────────────────────────────────────────────── -->
 	<div class="flex flex-col items-center pt-14 pb-0 gap-1.5">
@@ -713,7 +794,15 @@
 			style="color: {loading ? 'rgba(255,255,255,0.8)' : assistantSpeaking ? 'rgba(255,255,255,0.8)' : isCalibrating ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.5)'}; letter-spacing:0.08em; text-transform:uppercase;"
 			on:click={() => { if (assistantSpeaking) stopAllAudio(); }}
 		>
-			{#if isCalibrating}
+			{#if pushToTalk && pttHolding}
+				Recording — let go to send
+			{:else if pushToTalk && loading}
+				{$i18n.t('Thinking...')}
+			{:else if pushToTalk && assistantSpeaking}
+				Hold to talk, or tap to interrupt
+			{:else if pushToTalk}
+				Hold the button to talk
+			{:else if isCalibrating}
 				Calibrating…
 			{:else if loading}
 				{$i18n.t('Thinking...')}
@@ -730,6 +819,27 @@
 		<div class="w-10 rounded-full overflow-hidden transition-opacity duration-300"
 			 style="height:1.5px; background:rgba(255,255,255,0.1); opacity:{showCountdown ? 1 : 0};">
 			<div class="h-full rounded-full" style="width:{silencePct}%; background:rgba(255,255,255,0.55);"></div>
+		</div>
+
+		<!-- Mode switch: hands-free (voice detection) or push to talk -->
+		<div class="flex items-center rounded-full p-0.5 mt-2" role="group" aria-label="Voice mode"
+			 style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);">
+			<button type="button" aria-pressed={!pushToTalk} disabled={pttHolding}
+				on:click={() => setCallMode(false)}
+				class="px-3 py-1 rounded-full transition-all"
+				style="font-size:10px;letter-spacing:0.06em;text-transform:uppercase;
+				       background:{!pushToTalk ? 'rgba(255,255,255,0.14)' : 'transparent'};
+				       color:{!pushToTalk ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.35)'};">
+				Hands-free
+			</button>
+			<button type="button" aria-pressed={pushToTalk} disabled={pttHolding}
+				on:click={() => setCallMode(true)}
+				class="px-3 py-1 rounded-full transition-all"
+				style="font-size:10px;letter-spacing:0.06em;text-transform:uppercase;
+				       background:{pushToTalk ? 'rgba(255,255,255,0.14)' : 'transparent'};
+				       color:{pushToTalk ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.35)'};">
+				Push to talk
+			</button>
 		</div>
 	</div>
 
@@ -827,14 +937,15 @@
 
 		<!-- ── Meter bar ─────────────────────────────────────────────────── -->
 		<div class="w-full flex flex-col items-center gap-3 px-9">
-			<div class="w-full text-center" style="font-size:9px;letter-spacing:0.09em;text-transform:uppercase;color:rgba(255,255,255,0.16);">
+			<div class="w-full text-center" style="font-size:9px;letter-spacing:0.09em;text-transform:uppercase;color:rgba(255,255,255,0.16);
+			     visibility:{pushToTalk ? 'hidden' : 'visible'};">
 				Hold to adjust threshold
 			</div>
 
-			<!-- Track — long-press opens panel -->
+			<!-- Track — long-press opens panel (hands-free only: push to talk has no threshold) -->
 			<!-- svelte-ignore a11y-no-static-element-interactions -->
 			<div class="w-full relative" style="height:3px;"
-				 on:touchstart={(e) => { const t = setTimeout(() => { showThreshPanel = true; }, 500); e.currentTarget._lp = t; }}
+				 on:touchstart={(e) => { if (pushToTalk) return; const t = setTimeout(() => { showThreshPanel = true; }, 500); e.currentTarget._lp = t; }}
 				 on:touchend={(e) => clearTimeout(e.currentTarget._lp)}
 				 on:touchmove={(e) => clearTimeout(e.currentTarget._lp)}>
 
@@ -862,6 +973,7 @@
 				<!-- svelte-ignore a11y-no-static-element-interactions -->
 				<div class="absolute" style="width:28px;height:28px;
 				     top:50%;transform:translate(-50%,-50%);
+				     visibility:{pushToTalk ? 'hidden' : 'visible'};
 				     left:{dbToPct(thresholdMarkerDb)}%;
 				     touch-action:none;cursor:ew-resize;z-index:5;
 				     display:flex;align-items:center;justify-content:center;"
@@ -907,8 +1019,8 @@
 		</div>
 	</div>
 
-	<!-- ── Mute button ──────────────────────────────────────────────────────── -->
-	<div class="flex justify-center pb-2">
+	<!-- ── Mute button (hands-free only; hidden, not removed, so the layout holds) ── -->
+	<div class="flex justify-center pb-2" style="visibility:{pushToTalk ? 'hidden' : 'visible'};">
 		<button
 			type="button"
 			on:click={() => { isMuted = !isMuted; }}
@@ -960,6 +1072,32 @@
 			{/if}
 		</div>
 
+		{#if pushToTalk}
+		<!-- Talk — hold to record, let go to send. Pointer capture keeps the release
+		     even if the finger slides off; the touch styles stop iOS selecting text or
+		     opening a callout on a long press. -->
+		<button
+			type="button"
+			aria-label="Hold to talk"
+			on:pointerdown|preventDefault={(e) => { e.currentTarget.setPointerCapture?.(e.pointerId); pttStart(); }}
+			on:pointerup={pttEnd}
+			on:pointercancel={pttEnd}
+			on:contextmenu|preventDefault
+			class="flex items-center justify-center rounded-full"
+			style="width:68px;height:68px;
+			       background:{pttHolding ? '#ff4d4d' : '#fff'};
+			       color:{pttHolding ? '#fff' : '#000'};
+			       transform:scale({pttHolding ? 1.18 : 1});
+			       box-shadow:0 0 {pttHolding ? 28 : 0}px rgba(255,77,77,0.55);
+			       transition:transform 0.12s, background 0.12s, box-shadow 0.12s;
+			       touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;"
+		>
+			<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="size-7">
+				<path d="M8.25 4.5a3.75 3.75 0 1 1 7.5 0v8.25a3.75 3.75 0 1 1-7.5 0V4.5Z"/>
+				<path d="M6 10.5a.75.75 0 0 1 .75.75v1.5a5.25 5.25 0 1 0 10.5 0v-1.5a.75.75 0 0 1 1.5 0v1.5a6.751 6.751 0 0 1-6 6.709v2.291h3a.75.75 0 0 1 0 1.5h-7.5a.75.75 0 0 1 0-1.5h3v-2.291a6.751 6.751 0 0 1-6-6.709v-1.5A.75.75 0 0 1 6 10.5Z"/>
+			</svg>
+		</button>
+		{:else}
 		<!-- Send — large white circle, bottom centre -->
 		<button
 			type="button"
@@ -974,6 +1112,7 @@
 				<path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
 			</svg>
 		</button>
+		{/if}
 
 		<!-- Close -->
 		<div class="flex justify-end">
