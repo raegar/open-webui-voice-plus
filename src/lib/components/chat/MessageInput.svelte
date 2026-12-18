@@ -94,6 +94,7 @@
 
 	import { DropdownMenu } from 'bits-ui';
 	import { flyAndScale } from '$lib/utils/transitions';
+	import { unlockAudioElement } from '$lib/utils/audio';
 
 	import CommandSuggestionList from './MessageInput/CommandSuggestionList.svelte';
 	import Knobs from '../icons/Knobs.svelte';
@@ -1997,6 +1998,11 @@
 														class=" bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full p-1.5 self-center"
 														type="button"
 														on:click={async () => {
+															// Must run before the first await: it needs this tap. The call
+															// overlay plays replies through this element later.
+															unlockAudioElement(
+																document.getElementById('audioElement') as HTMLAudioElement
+															);
 															if (selectedModels.length > 1) {
 																toast.error($i18n.t('Select only one model to call'));
 

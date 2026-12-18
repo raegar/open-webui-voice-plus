@@ -7,6 +7,7 @@
 	import { blobToFile } from '$lib/utils';
 	import { generateEmoji } from '$lib/apis';
 	import { synthesizeOpenAISpeech, transcribeAudio } from '$lib/apis/audio';
+	import { unlockAudioElement, markAudioElementLocked } from '$lib/utils/audio';
 
 	import { toast } from 'svelte-sonner';
 
@@ -536,14 +537,22 @@
 	const playAudio = (audio) => {
 		if ($showCallOverlay) {
 			return new Promise((resolve) => {
+				// The chat page's element, unlocked when the voice mode button was tapped.
 				const audioElement = document.getElementById('audioElement') as HTMLAudioElement;
-				if (audioElement) {
-					audioElement.src = audio.src;
-					audioElement.muted = true;
-					audioElement.playbackRate = $settings.audio?.tts?.playbackRate ?? 1;
-					audioElement.play().then(() => { audioElement.muted = false; }).catch(console.error);
-					audioElement.onended = async (e) => { await new Promise((r) => setTimeout(r, 100)); resolve(e); };
-				}
+				if (!audioElement) { resolve(null); return; }
+				audioElement.src = audio.src;
+				audioElement.muted = false;
+				audioElement.playbackRate = $settings.audio?.tts?.playbackRate ?? 1;
+				audioElement.onended = async (e) => { await new Promise((r) => setTimeout(r, 100)); resolve(e); };
+				audioElement.play().catch((error) => {
+					// Never leave the reply queue waiting for an 'ended' that won't come.
+					console.error('[call] reply playback failed:', error);
+					if (error?.name === 'NotAllowedError') {
+						markAudioElementLocked(audioElement);
+						toast.error('The browser blocked the spoken reply. Tap the screen to allow sound.');
+					}
+					resolve(null);
+				});
 			});
 		} else { return Promise.resolve(); }
 	};
@@ -689,8 +698,11 @@
 </script>
 
 {#if $showCallOverlay}
+<!-- svelte-ignore a11y-no-static-element-interactions -->
 <div class="max-w-lg w-full h-full max-h-[100dvh] flex flex-col justify-between"
-	 style="background:#000;position:relative;">
+	 style="background:#000;position:relative;"
+	 on:touchend={() => unlockAudioElement(document.getElementById('audioElement'))}
+	 on:click={() => unlockAudioElement(document.getElementById('audioElement'))}>
 	<div style="position:absolute;top:8px;right:12px;font-size:9px;letter-spacing:0.05em;color:rgba(255,255,255,0.12);z-index:10;pointer-events:none;">v1.2.0</div>
 
 	<!-- ── Status top ─────────────────────────────────────────────────────── -->
@@ -1030,8 +1042,9 @@
 	{/if}
 </div>
 
-<!-- Audio element (unchanged) -->
-<audio id="audioElement" style="display:none;" />
+<!-- Replies play through the chat page's #audioElement (Chat.svelte). It exists before
+     the voice mode button is tapped, so that tap can unlock it on iOS; an element of
+     our own would only appear after the tap, and Safari would block it. -->
 
 <!-- Spinner keyframe -->
 <style>

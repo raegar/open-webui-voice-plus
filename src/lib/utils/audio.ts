@@ -1,3 +1,35 @@
+// 10ms of silence. Played during a tap, it unlocks an <audio> element on iOS Safari,
+// which otherwise refuses any play() that does not come straight from a user gesture.
+// Spoken replies are fetched first and played afterwards, outside the tap, so without
+// this they were blocked silently.
+const SILENT_WAV =
+	'data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+/** Call synchronously inside a click or tap handler, before any await. */
+export const unlockAudioElement = (el: HTMLAudioElement | null | undefined) => {
+	if (!el || el.dataset.unlocked === 'true') return;
+	try {
+		el.muted = false;
+		el.src = SILENT_WAV;
+		el.dataset.unlocked = 'true';
+		el.play()
+			?.then(() => {
+				if (el.src === SILENT_WAV) el.pause();
+			})
+			.catch((error) => {
+				// AbortError just means real audio replaced the silence, which is fine.
+				if (error?.name === 'NotAllowedError') delete el.dataset.unlocked;
+			});
+	} catch (error) {
+		delete el.dataset.unlocked;
+	}
+};
+
+/** Mark an element as locked again after the browser refused to play it. */
+export const markAudioElementLocked = (el: HTMLAudioElement | null | undefined) => {
+	if (el) delete el.dataset.unlocked;
+};
+
 export class AudioQueue {
 	constructor(audioElement) {
 		this.audio = audioElement;
@@ -5,7 +37,10 @@ export class AudioQueue {
 		this.current = null;
 		this.id = null;
 
-		this._onEnded = () => this.next();
+		// The call overlay plays through this same element; only advance our own queue.
+		this._onEnded = () => {
+			if (this.current) this.next();
+		};
 		this.audio.addEventListener('ended', this._onEnded);
 
 		this.onStopped = null; // optional callback
@@ -39,15 +74,26 @@ export class AudioQueue {
 		if (!this.current && this.queue.length > 0) {
 			this.next();
 		} else {
-			this.audio.play();
+			this._play();
 		}
+	}
+
+	_play() {
+		this.audio.muted = false;
+		this.audio.play()?.catch((error) => {
+			console.error('Audio playback failed:', error);
+			if (error?.name === 'NotAllowedError') {
+				markAudioElementLocked(this.audio);
+				this.stop();
+			}
+		});
 	}
 
 	next() {
 		this.current = this.queue.shift();
 		if (this.current) {
 			this.audio.src = this.current;
-			this.audio.play();
+			this._play();
 			console.log('Playing audio URL:', this.current);
 		} else {
 			this.stop();

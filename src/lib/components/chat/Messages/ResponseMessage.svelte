@@ -29,6 +29,7 @@
 	} from '$lib/stores';
 	import { findSteeringEntry, getSceneNpcs } from '$lib/apis/gamemaster';
 	import { synthesizeOpenAISpeech } from '$lib/apis/audio';
+	import { unlockAudioElement } from '$lib/utils/audio';
 	import { imageGenerations } from '$lib/apis/images';
 	import { getChatVideoCharacters, videoGenerations, type VideoCharacter } from '$lib/apis/videos';
 	import { excludeAttachedNpcs } from '$lib/utils/sceneCast';
@@ -1315,6 +1316,7 @@
 													if (speaking) {
 														stopAudio();
 													} else {
+														unlockAudioElement($audioQueue?.audio);
 														speak();
 													}
 												}
