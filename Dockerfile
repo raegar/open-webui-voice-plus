@@ -54,6 +54,12 @@ COPY --from=builder /build/scripts/patch_pipeline_filter_toggle.py /tmp/patch_pi
 RUN python3 /tmp/patch_pipeline_filter_toggle.py /app/backend/open_webui/routers/pipelines.py \
     && grep -q '_is_toggleable_pipeline' /app/backend/open_webui/routers/pipelines.py \
     && rm /tmp/patch_pipeline_filter_toggle.py
+# Voice transcription: an empty or unreadable recording gets a clear 400 instead of
+# upstream's "stat: path should be string ... not NoneType". The script asserts the layout.
+COPY --from=builder /build/scripts/patch_empty_recording.py /tmp/patch_empty_recording.py
+RUN python3 /tmp/patch_empty_recording.py /app/backend/open_webui/routers/audio.py \
+    && grep -q 'The recording was empty' /app/backend/open_webui/routers/audio.py \
+    && rm /tmp/patch_empty_recording.py
 # Game Master: the fork's own tables, pass logic and router, registered after privacy.
 COPY --from=builder /build/backend/open_webui/models/game_master.py /app/backend/open_webui/models/game_master.py
 COPY --from=builder /build/backend/open_webui/utils/game_master.py /app/backend/open_webui/utils/game_master.py

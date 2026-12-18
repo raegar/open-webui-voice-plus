@@ -259,7 +259,14 @@
 				}
 				const mimeType = _mimeType || 'audio/webm';
 				const audioBlob = new Blob(_audioChunks, { type: mimeType });
-				await transcribeHandler(audioBlob, mimeType);
+				console.log('[recording]', { chunks: _audioChunks.length, bytes: audioBlob.size, mimeType });
+				if (audioBlob.size === 0) {
+					// The recorder produced no data, which usually means the microphone track
+					// had stopped. Don't upload it; the next startRecording gets a fresh stream.
+					toast.error('No audio was captured. Check the microphone and try again.');
+				} else {
+					await transcribeHandler(audioBlob, mimeType);
+				}
 				confirmed = false;
 				loading = false;
 			}
@@ -273,7 +280,14 @@
 
 	const startRecording = async () => {
 		if ($showCallOverlay) {
-			if (!audioStream) {
+			// Reuse the stream only while its microphone track is still live: a track the
+			// browser has ended (device change, app backgrounded) records nothing at all.
+			const liveTrack = audioStream?.getAudioTracks().some((t) => t.readyState === 'live');
+			if (!liveTrack) {
+				if (audioStream) {
+					console.log('[recording] microphone track ended; requesting a new stream');
+					audioStream.getTracks().forEach((t) => t.stop());
+				}
 				audioStream = await navigator.mediaDevices.getUserMedia({
 					audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
 				});
