@@ -14,6 +14,7 @@
 	import type { i18n as i18nType } from 'i18next';
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { scrollToBottomAfterRender } from '$lib/utils/chatScroll';
+	import { savedChatIsAhead } from '$lib/utils/chatSync';
 
 	import {
 		chatId,
@@ -507,10 +508,44 @@
 		}
 	};
 
+	// Pick up messages saved to this chat while the page was not looking: one an agent
+	// sent unprompted, or anything missed while a phone was asleep.
+	const syncSavedChat = async () => {
+		const id = $chatId;
+		const isIdle = () =>
+			!loading &&
+			!generating &&
+			!(taskIds?.length > 0) &&
+			(history.currentId === null || history.messages[history.currentId]?.done !== false);
+
+		if (!id || id.startsWith('local:') || $temporaryChatEnabled || !isIdle()) return;
+
+		const saved = await getChatById(localStorage.token, id).catch(() => null);
+		const savedHistory = saved?.chat?.history;
+		if (id !== $chatId || !isIdle() || !savedChatIsAhead(history, savedHistory)) return;
+
+		// Another device may still be waiting for this reply; adopting it now would freeze it half-written.
+		const latest = savedHistory.messages[savedHistory.currentId];
+		if (latest?.role !== 'assistant' || !latest.done) return;
+
+		history = savedHistory;
+		await tick();
+		scheduleScrollToBottom();
+	};
+
+	const onVisibilityChange = () => {
+		if (document.visibilityState === 'visible') syncSavedChat();
+	};
+
 	const chatEventHandler = async (event, cb) => {
 		console.log(event);
 
 		if (event.chat_id === $chatId) {
+			if (event?.data?.type === 'chat:message:incoming') {
+				await syncSavedChat();
+				return;
+			}
+
 			await tick();
 			let message = history.messages[event.message_id];
 
@@ -730,6 +765,8 @@
 		console.log('mounted');
 		window.addEventListener('message', onMessageHandler);
 		$socket?.on('events', chatEventHandler);
+		$socket?.on('connect', syncSavedChat);
+		document.addEventListener('visibilitychange', onVisibilityChange);
 
 		$audioQueue?.destroy();
 
@@ -851,6 +888,8 @@
 				selectedFolderSubscribe();
 				window.removeEventListener('message', onMessageHandler);
 				$socket?.off('events', chatEventHandler);
+				$socket?.off('connect', syncSavedChat);
+				document.removeEventListener('visibilitychange', onVisibilityChange);
 				audioQueueInstance?.destroy();
 				audioQueue.set(null);
 			} catch (e) {
@@ -2560,6 +2599,11 @@
 
 	const regenerateResponse = async (message, suggestionPrompt = null) => {
 		console.log('regenerateResponse');
+
+		if (message.incoming) {
+			toast.info($i18n.t('This message was sent to you, so there is no prompt to run again.'));
+			return;
+		}
 
 		if (history.currentId) {
 			let userMessage = history.messages[message.parentId];

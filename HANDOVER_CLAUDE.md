@@ -169,6 +169,14 @@ The seed is returned as a string. JavaScript-safe random seeds are generated in 
 
 Svelte’s `bind:value` on `<input type="number">` sets the bound variable to `null`, not `''`, when the field is cleared. The Video Studio seed check must treat `null`/`undefined` and `''` alike as “no seed”; a bare `String(seed).trim()` turns `null` into the literal `"null"` and produces a spurious “Seed must be a non-negative whole number” error instead of a new random seed. The seed box is auto-repopulated with the seed that was used after each generation, so clearing it is the deliberate way to get a new one.
 
+## Incoming messages
+
+`POST /api/v1/incoming-messages/` lets an agent the user runs speak first. It takes `content`, `model`, and optionally `model_name`, `title` and `chat_id`, signed in with the user's own API key. It appends an assistant message to that chat, or starts a new chat if the given one is missing, deleted or archived. It returns 409 while a reply is being written there, because saving then would race with it.
+
+- `utils/incoming_messages.py` links the message in both directions (`parentId` and `childrenIds`). `Chats.upsert_message_to_chat_by_id_and_message_id` does not, so do not use it to add messages.
+- Open pages get a `chat:message:incoming` event. `+layout.svelte` shows the toast and refreshes the sidebar. `Chat.svelte` reloads the saved chat.
+- The same reload runs when a page becomes visible or its socket reconnects. Saving a chat writes the page's whole copy, so a page that slept through a message would otherwise erase it. `utils/chatSync.ts` only takes the saved copy when it contains everything the page has.
+
 ## ComfyUI assumptions
 
 The installed tested models are:

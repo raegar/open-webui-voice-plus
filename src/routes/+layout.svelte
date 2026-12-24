@@ -437,7 +437,7 @@
 		const data = event?.data?.data ?? null;
 
 		if ((event.chat_id !== $chatId && !$temporaryChatEnabled) || isFocused) {
-			if (type === 'chat:completion') {
+			if (type === 'chat:completion' || type === 'chat:message:incoming') {
 				const { done, content, title } = data;
 				const displayTitle = title || $i18n.t('New Chat');
 
@@ -472,6 +472,12 @@
 						duration: 15000,
 						unstyled: true
 					});
+				}
+
+				if (type === 'chat:message:incoming') {
+					// The message may have started a chat the sidebar does not list yet.
+					currentChatPage.set(1);
+					await chats.set(await getChatList(localStorage.token, $currentChatPage));
 				}
 			} else if (type === 'chat:title') {
 				currentChatPage.set(1);

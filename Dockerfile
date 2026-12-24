@@ -76,6 +76,13 @@ RUN sed -i 's/^    game_master,$/    game_master,\n    memory_browser,/' /app/ba
     && sed -i "s|app.include_router(game_master.router, prefix='/api/v1/gm', tags=\['game-master'\])|app.include_router(game_master.router, prefix='/api/v1/gm', tags=['game-master'])\napp.include_router(memory_browser.router, prefix='/api/v1/memory-browser', tags=['memory-browser'])|" /app/backend/open_webui/main.py \
     && grep -q '^    memory_browser,$' /app/backend/open_webui/main.py \
     && grep -q 'include_router(memory_browser.router' /app/backend/open_webui/main.py
+# Messages an agent sends without being asked, registered after memory_browser.
+COPY --from=builder /build/backend/open_webui/utils/incoming_messages.py /app/backend/open_webui/utils/incoming_messages.py
+COPY --from=builder /build/backend/open_webui/routers/incoming_messages.py /app/backend/open_webui/routers/incoming_messages.py
+RUN sed -i 's/^    memory_browser,$/    memory_browser,\n    incoming_messages,/' /app/backend/open_webui/main.py \
+    && sed -i "s|app.include_router(memory_browser.router, prefix='/api/v1/memory-browser', tags=\['memory-browser'\])|app.include_router(memory_browser.router, prefix='/api/v1/memory-browser', tags=['memory-browser'])\napp.include_router(incoming_messages.router, prefix='/api/v1/incoming-messages', tags=['incoming-messages'])|" /app/backend/open_webui/main.py \
+    && grep -q '^    incoming_messages,$' /app/backend/open_webui/main.py \
+    && grep -q 'include_router(incoming_messages.router' /app/backend/open_webui/main.py
 # Scheduled jobs feature (local files — not from fork, no GitHub push needed)
 COPY backend/open_webui/models/scheduled_jobs.py /app/backend/open_webui/models/scheduled_jobs.py
 COPY backend/open_webui/routers/scheduled_jobs.py /app/backend/open_webui/routers/scheduled_jobs.py
