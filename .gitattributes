@@ -46,6 +46,16 @@
 
 # Misc
 *.env text eol=lf
-*.lock text eol=lfDockerfile text eol=lf
+*.lock text eol=lf
+
+# Docker
+Dockerfile text eol=lf
 .dockerignore text eol=lf
 .env.example text eol=lf
+
+# Python
+*.py text eol=lf
+
+# Windows scripts need CRLF to run reliably under cmd.exe
+*.bat text eol=crlf
+*.cmd text eol=crlf
