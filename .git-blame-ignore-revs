@@ -1,0 +1,5 @@
+# Commits that only reformat; git blame skips them with:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Normalise line endings to LF
+379d81e2f39d37c077d8ea8eb5044735e2fe604f
