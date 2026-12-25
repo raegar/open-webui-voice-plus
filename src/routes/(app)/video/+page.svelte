@@ -2318,7 +2318,8 @@ Write the complete revised brief now.`
 							{#if pictureNumbersShifted}
 								<li>
 									A reference picture was removed after this prompt was written, so its &lt;Picture
-									N&gt; numbers may now point at different pictures. Redraft it, or check each tag.
+									N&gt; numbers may now point at different pictures, and its &lt;Audio N&gt; numbers
+									at a different character's voice. Redraft it, or check each tag.
 								</li>
 							{/if}
 						</ul>
