@@ -217,15 +217,70 @@ async def test_the_reply_is_recorded_only_with_memory_switched_on(patched):
     assert reached(patched, "outlet") == ["always"]
 
 
-@pytest.mark.anyio
-async def test_a_request_with_no_selection_runs_every_filter(patched):
-    # Upstream's behaviour for a caller that sends no filter_ids at all.
-    await patched.process_pipeline_inlet_filter(REQUEST, chat(), USER, MODELS)
-    assert reached(patched, "inlet") == ["memory", "always"]
+# --- No selection at all ---------------------------------------------------------------
+# Recording is opt-in, so a request that names no filters has switched nothing on.
 
-    patched.sent.clear()
-    await patched.process_pipeline_outlet_filter(REQUEST, chat(), USER, MODELS)
-    assert reached(patched, "outlet") == ["memory", "always"]
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", ["inlet", "outlet"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"filter_ids": None},
+        # Not a list of ids: "memory" must not be found inside a string.
+        {"filter_ids": "memory"},
+        {"filter_ids": {"memory": True}},
+        {"metadata": {"chat_id": "c1"}},
+    ],
+    ids=["missing", "null", "a string", "an object", "metadata only"],
+)
+async def test_a_request_with_no_selection_never_reaches_the_memory_filter(patched, stage, extra):
+    process = getattr(patched, f"process_pipeline_{stage}_filter")
+    await process(REQUEST, chat(**extra), USER, MODELS)
+    assert reached(patched, stage) == ["always"]
+
+
+def task_prompt():
+    # What routers/tasks.py builds for a title: the chat's text inside a prompt the
+    # user never typed, marked as a task, with no filter selection.
+    return {
+        "model": "chat-model",
+        "messages": [{"role": "user", "content": "### Task:\nWrite a title.\nSam hides the key"}],
+        "stream": False,
+        "metadata": {"task": "title_generation", "chat_id": "c1"},
+    }
+
+
+@pytest.mark.anyio
+async def test_a_task_prompt_never_reaches_the_memory_filter(patched):
+    await patched.process_pipeline_inlet_filter(REQUEST, task_prompt(), USER, MODELS)
+    assert reached(patched, "inlet") == ["always"]
+
+
+@pytest.mark.anyio
+async def test_the_task_helper_and_the_patch_agree(patched, monkeypatch):
+    """routers/tasks.py sends its own empty selection; with the patched inlet behind
+    it, a task prompt still goes to the filter that has no switch, and only there."""
+    from open_webui.routers import tasks
+
+    monkeypatch.setattr(tasks, "process_pipeline_inlet_filter", patched.process_pipeline_inlet_filter)
+    result = await tasks.run_task_inlet(REQUEST, task_prompt(), USER, MODELS)
+
+    assert reached(patched, "inlet") == ["always"]
+    assert result == task_prompt()
+
+
+def test_filters_are_chosen_the_same_way_for_a_caller_that_passes_no_selection(patched):
+    def chosen(*selection):
+        return [f["id"] for f in patched.get_sorted_filters("chat-model", MODELS, *selection)]
+
+    assert chosen() == ["always"]
+    assert chosen(None) == ["always"]
+    assert chosen([]) == ["always"]
+    assert chosen(["memory"]) == ["memory", "always"]
+    assert chosen(("memory",)) == ["memory", "always"]
+    assert chosen({"memory"}) == ["memory", "always"]
 
 
 # --- What counts as toggleable ---------------------------------------------------------
@@ -260,6 +315,8 @@ def test_the_patched_file_keeps_what_the_image_check_looks_for(tmp_path):
     # scripts/patch_upstream.py and scripts/check_image.py look for this name.
     assert "_is_toggleable_pipeline" in text
     assert CALL not in text
+    # Upstream's file has LF line endings and the patch must not change them.
+    assert b"\r" not in data
     assert text.startswith(upstream_source().split(CALL)[0])
     compile(text, str(target), "exec")
 
