@@ -44,6 +44,10 @@ export type MemoryFilters = {
 	limit?: number;
 };
 
+/** Where the last page starts in a list of `total` items; 0 for an empty list. */
+export const lastPageOffset = (total: number, pageSize: number): number =>
+	total > 0 && pageSize > 0 ? Math.floor((total - 1) / pageSize) * pageSize : 0;
+
 /**
  * The sentence to show for a request the server refused. A store error comes as
  * `{ detail: "sentence" }`, a malformed request as `{ detail: [{ loc, msg }, ...] }`, and a

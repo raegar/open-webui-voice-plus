@@ -6,6 +6,7 @@
 		deleteMemories,
 		getMemorySummary,
 		deleteMemoryRange,
+		lastPageOffset,
 		relinkMemoryCharacters,
 		searchMemories,
 		type Memory,
@@ -109,6 +110,13 @@
 			});
 			// A slower earlier search must not overwrite a newer one.
 			if (serial !== requestSerial) return;
+			// The list shrank under an open page (a delete in another tab, say): show its
+			// last page rather than an empty one labelled "101–100 of 100".
+			const lastPage = lastPageOffset(result.total, PAGE_SIZE);
+			if (!result.items.length && result.total > 0 && lastPage < offset) {
+				offset = lastPage;
+				return load();
+			}
 			items = result.items;
 			total = result.total;
 			// Selection only spans what is on screen, so nothing hidden gets deleted.

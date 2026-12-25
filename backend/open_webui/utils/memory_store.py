@@ -31,7 +31,10 @@ BACKUPS_KEPT = 3
 MAX_PAGE = 200
 MAX_BULK_DELETE = 500
 DELETE_CHUNK = 500
-ORDERS = {"newest": "timestamp DESC", "oldest": "timestamp ASC"}
+# One LIKE per word: SQLite refuses an expression deeper than 1000 terms.
+MAX_QUERY_WORDS = 50
+# rowid breaks ties, so memories that share a timestamp keep one order across pages.
+ORDERS = {"newest": "timestamp DESC, rowid DESC", "oldest": "timestamp ASC, rowid ASC"}
 
 
 def default_db_path() -> str:
@@ -61,7 +64,12 @@ def build_filter(
     linked to any of them. Both read the attached sidecar, as `chars`.
     """
     clauses, params = [], []
-    for word in q.split():
+    words = q.split()
+    # Refused rather than cut short: a dropped word would widen the match, and the
+    # same filter chooses what a range delete removes.
+    if len(words) > MAX_QUERY_WORDS:
+        raise ValueError(f"Search for at most {MAX_QUERY_WORDS} words at a time")
+    for word in words:
         clauses.append("content LIKE ? ESCAPE '\\'")
         params.append(f"%{_escape_like(word)}%")
     if role in ("user", "assistant"):

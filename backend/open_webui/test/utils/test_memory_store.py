@@ -61,6 +61,40 @@ def test_text_search_matches_every_word_and_treats_wildcards_literally(store):
     assert ids(store.search(q="5_%")) == []
 
 
+def test_memories_with_one_timestamp_page_in_a_fixed_order(tmp_path):
+    path = tmp_path / "conversations.db"
+    connection = sqlite3.connect(path)
+    connection.executescript(SCHEMA)
+    # Ids chosen so that neither order below is alphabetical.
+    inserted = ["t3", "t1", "t5", "t2", "t4"]
+    connection.executemany(
+        "INSERT INTO messages VALUES (?, 'c1', '2026-09-01T10:00:00+00:00', 'user', 'x', NULL, NULL)",
+        [(i,) for i in inserted],
+    )
+    connection.commit()
+    connection.close()
+    tied = MemoryStore(str(path))
+
+    def paged(order):
+        return [
+            i for offset in (0, 2, 4) for i in ids(tied.search(order=order, limit=2, offset=offset))
+        ]
+
+    assert paged("oldest") == inserted
+    assert paged("newest") == inserted[::-1]
+
+
+def test_a_search_is_refused_past_fifty_words(store):
+    fifty = " ".join(["harbour"] * 50)
+    assert ids(store.search(q=fifty)) == ["m4", "m3"]
+    with pytest.raises(ValueError, match="at most 50 words"):
+        store.search(q=fifty + " harbour")
+    # A range delete uses the same filter, so it is refused too and deletes nothing.
+    with pytest.raises(ValueError, match="at most 50 words"):
+        store.delete_matching(1, since="2026-09-01", q=fifty + " harbour")
+    assert store.search()["total"] == 4
+
+
 def test_role_source_and_conversation_filters(store):
     assert ids(store.search(role="assistant")) == ["m4", "m2"]
     assert ids(store.search(source="imported")) == ["m3"]

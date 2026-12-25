@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { deleteMemories, errorMessage, getMemorySummary } from './index';
+import { deleteMemories, errorMessage, getMemorySummary, lastPageOffset } from './index';
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -18,6 +18,21 @@ const thrownBy = async (call: () => Promise<unknown>) => {
 	}
 	throw new Error('the call did not throw');
 };
+
+describe('lastPageOffset', () => {
+	it('is where the last page of the list starts', () => {
+		expect(lastPageOffset(100, 50)).toBe(50);
+		expect(lastPageOffset(101, 50)).toBe(100);
+		expect(lastPageOffset(50, 50)).toBe(0);
+		expect(lastPageOffset(1, 50)).toBe(0);
+	});
+
+	it('is the first page for an empty list', () => {
+		expect(lastPageOffset(0, 50)).toBe(0);
+		expect(lastPageOffset(-3, 50)).toBe(0);
+		expect(lastPageOffset(10, 0)).toBe(0);
+	});
+});
 
 describe('errorMessage', () => {
 	it('shows the sentence the server gives', () => {
