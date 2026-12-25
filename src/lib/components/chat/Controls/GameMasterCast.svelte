@@ -138,13 +138,19 @@
 						<span class="font-medium">{npc.name}</span>
 						<span class="text-gray-500">{$i18n.t(STATUS_LABELS[npc.status] ?? npc.status)}</span>
 					</div>
+					{#if portrait?.status === 'failed'}
+						<!-- In the text, not a tooltip: a phone has no hover. -->
+						<div class="max-h-20 overflow-y-auto break-words text-red-600 dark:text-red-400">
+							{portrait.error || $i18n.t('The portrait could not be drawn.')}
+						</div>
+					{/if}
 					{#if npc.card}<div>{npc.card}</div>{/if}
 					{#if npc.look}<div class="text-gray-500">{npc.look}</div>{/if}
 					{#if portrait?.source === 'uploaded' && portrait.status === 'ready'}
 						<div class="text-gray-500">{$i18n.t('Using your uploaded picture')}</div>
 					{/if}
 					<label
-						class="mt-0.5 mr-2 inline-block cursor-pointer text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 {uploading ===
+						class="relative mt-0.5 mr-2 inline-block cursor-pointer text-gray-500 hover:text-gray-800 focus-within:underline dark:hover:text-gray-200 {uploading ===
 						npc.id
 							? 'pointer-events-none opacity-50'
 							: ''}"
@@ -153,7 +159,7 @@
 						<input
 							type="file"
 							accept={UPLOAD_TYPES.join(',')}
-							class="hidden"
+							class="sr-only"
 							disabled={uploading === npc.id}
 							on:change={(e) => uploadPortrait(npc, e.currentTarget)}
 						/>
@@ -173,6 +179,7 @@
 								<input
 									class="flex-1 min-w-0 rounded-lg bg-gray-50 dark:bg-gray-850 px-2 py-1 outline-hidden"
 									placeholder={$i18n.t('What should change? (optional)')}
+									aria-label={$i18n.t('What should change? (optional)')}
 									maxlength={GM_PORTRAIT_DIRECTION_MAX}
 									bind:value={direction}
 									on:keydown={(e) => e.key === 'Enter' && draw(npc)}

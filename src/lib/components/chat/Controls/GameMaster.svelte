@@ -376,7 +376,7 @@
 
 	{#if enabled}
 		{#key formKey}
-			<div class="flex items-center gap-2">
+			<label class="flex items-center gap-2">
 				<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Intensity')}</span>
 				<select
 					class="flex-1 bg-transparent outline-hidden py-0.5"
@@ -387,9 +387,9 @@
 					<option value="firm">{$i18n.t('Firm: characters hold their ground')}</option>
 					<option value="ruthless">{$i18n.t('Ruthless: the world pushes back')}</option>
 				</select>
-			</div>
+			</label>
 
-			<div class="flex items-center gap-2">
+			<label class="flex items-center gap-2">
 				<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Played by me')}</span>
 				<select
 					class="flex-1 bg-transparent outline-hidden py-0.5"
@@ -402,9 +402,9 @@
 						<option value={character.id}>{character.name}</option>
 					{/each}
 				</select>
-			</div>
+			</label>
 
-			<div class="flex items-center gap-2">
+			<label class="flex items-center gap-2">
 				<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Plans after')}</span>
 				<select
 					class="flex-1 bg-transparent outline-hidden py-0.5"
@@ -416,9 +416,9 @@
 					<option value="2">{$i18n.t('Every 2nd reply (cheaper)')}</option>
 					<option value="3">{$i18n.t('Every 3rd reply (cheapest)')}</option>
 				</select>
-			</div>
+			</label>
 
-			<div class="flex items-center gap-2">
+			<label class="flex items-center gap-2">
 				<span class="w-24 shrink-0 text-gray-500">{$i18n.t('GM model')}</span>
 				<select
 					class="flex-1 min-w-0 bg-transparent outline-hidden py-0.5"
@@ -435,7 +435,7 @@
 						<option value={model.id}>{model.name ?? model.id}</option>
 					{/each}
 				</select>
-			</div>
+			</label>
 
 			{#if canDraw}
 				<label class="flex items-center gap-2">
@@ -464,6 +464,7 @@
 				}}
 				class="w-full outline-hidden resize-vertical py-1 bg-transparent"
 				rows="3"
+				aria-label={$i18n.t('Agenda for the GM')}
 				placeholder={$i18n.t('e.g. A slow-burn betrayal. Sam should never fully trust Alex.')}
 			></textarea>
 			{#if agenda.length > GM_AGENDA_MAX - 500}
