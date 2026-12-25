@@ -355,7 +355,22 @@ def _item_id(raw: Any, prefix: str, known: dict) -> str:
     return item_id
 
 
-def _merge_items(existing: list, updates: Any, prefix: str, limit: int) -> list:
+def _trim(items: list, limit: int, spare: Callable[[dict], bool]) -> list:
+    """Cut a list to its limit, oldest first, but not an item spare() picks out
+    while anything else can go. The order of what is left is unchanged."""
+    excess = len(items) - limit
+    if excess <= 0:
+        return items
+    order = [i for i, item in enumerate(items) if not spare(item)]
+    # Everything left is spared: the limit still holds, oldest first as ever.
+    order += [i for i, item in enumerate(items) if spare(item)]
+    dropped = set(order[:excess])
+    return [item for i, item in enumerate(items) if i not in dropped]
+
+
+def _merge_items(existing: list, updates: Any, prefix: str, limit: Optional[int]) -> list:
+    """Existing items with the updates merged in by id. limit keeps the newest;
+    None leaves the cutting to the caller."""
     items = [dict(item) for item in existing if isinstance(item, dict)]
     by_id = {item.get("id"): item for item in items if item.get("id")}
     if not isinstance(updates, list):
@@ -379,7 +394,7 @@ def _merge_items(existing: list, updates: Any, prefix: str, limit: int) -> list:
         update["id"] = item_id
         items.append(update)
         by_id[item_id] = update
-    return items[-limit:]
+    return items if limit is None else items[-limit:]
 
 
 def apply_plan(state: Optional[dict], plan: dict) -> dict:
@@ -448,7 +463,10 @@ def apply_plan(state: Optional[dict], plan: dict) -> dict:
     for key, prefix in PREFIXES.items():
         items = result.get(key) if isinstance(result.get(key), list) else []
         if key in update:
-            items = _merge_items(items, update.get(key), prefix, LIMITS[key])
+            # NPCs are cut to their limit further down, once it is known who is present.
+            items = _merge_items(
+                items, update.get(key), prefix, None if key == "npcs" else LIMITS[key]
+            )
         drop = remove.get(key)
         if isinstance(drop, list):
             drop_ids = {_text(i) for i in drop}
@@ -492,6 +510,17 @@ def apply_plan(state: Optional[dict], plan: dict) -> dict:
             elif npc.get("status") in ("planned", "entering", "off_stage") and npc.get("id") in present:
                 npc["status"] = "on_stage"
         result["scene"] = snapshot
+
+    if len(result.get("npcs", [])) > LIMITS["npcs"]:
+        # Over the limit the oldest go, but never someone who is in the scene or
+        # arriving while anyone else can: dropping an NPC the scene roster names
+        # made every plan that added a new one unusable.
+        in_scene = set(snapshot["npc_ids"]) if snapshot is not None else set()
+        result["npcs"] = _trim(
+            result["npcs"],
+            LIMITS["npcs"],
+            lambda npc: npc.get("status") in PRESENT_STATUSES or npc.get("id") in in_scene,
+        )
 
     directives = [d for d in result.get("player_directives", []) if isinstance(d, str)]
     # One directive sent as a bare string is one directive, not one per letter.
@@ -542,7 +571,10 @@ def merge_arc(arc: Any, update: dict) -> dict:
     for key, prefix, limit in (("milestones", "m", ARC_MILESTONES), ("twists", "w", ARC_TWISTS)):
         items = arc.get(key) if isinstance(arc.get(key), list) else []
         if key in update:
-            items = _merge_items(items, update.get(key), prefix, limit)
+            # Milestones are cut to their limit below, once the current one is known.
+            items = _merge_items(
+                items, update.get(key), prefix, None if key == "milestones" else limit
+            )
         if items:
             arc[key] = items
     milestones = arc.get("milestones", [])
@@ -556,6 +588,9 @@ def merge_arc(arc: Any, update: dict) -> dict:
         upcoming = next((m for m in milestones if m["status"] == "ahead"), None)
         if upcoming:
             upcoming["status"] = "current"
+    if len(milestones) > ARC_MILESTONES:
+        # The oldest go first, as before, but never the one the story is working toward.
+        arc["milestones"] = _trim(milestones, ARC_MILESTONES, lambda m: m["status"] == "current")
     for twist in arc.get("twists", []):
         if twist.get("status") not in TWIST_STATUSES:
             twist["status"] = "seeding"

@@ -117,3 +117,97 @@ def test_gm_is_asked_for_player_location_and_a_complete_roster_after_walking_out
     assert '"scene" is a complete current snapshot, not a patch' in messages[0]["content"]
     assert "even though they have not moved" in messages[0]["content"]
     assert "Do not assume they follow" in render_director_notes("", STATE)
+
+
+# --- At the limit, whoever is in the scene is the last to go ----------------------
+
+
+def crowd(count, status="off_stage", **overrides):
+    """NPCs n1..n<count>, all with one status except those named in overrides."""
+    return {"npcs": [
+        {"id": f"n{i}", "name": f"Guest {i}", "status": overrides.get(f"n{i}", status)}
+        for i in range(1, count + 1)
+    ]}
+
+
+def ids(state):
+    return [npc["id"] for npc in state["npcs"]]
+
+
+def test_a_new_npc_at_the_limit_does_not_push_out_someone_in_the_scene():
+    state = crowd(20, n1="on_stage")
+    plan = {
+        "note": "Keep going.",
+        "scene": {"location": "the hall", "npc_ids": ["n1"]},
+        "update": {"npcs": [{"id": "n21", "name": "Marek", "status": "planned"}]},
+    }
+    # Dropping n1, the oldest, used to leave the roster naming nobody known, so the
+    # plan was rejected, and so was every later plan that added someone.
+    assert plan_needs_repair(state, plan) is False
+    result = apply_plan(state, plan)
+    assert ids(result) == ["n1"] + [f"n{i}" for i in range(3, 22)]
+    assert result["npcs"][0]["status"] == "on_stage" and result["scene"]["npc_ids"] == ["n1"]
+    assert "NPC dropped: Guest 2" in [c["text"] for c in describe_changes(state, result)]
+    assert len(state["npcs"]) == 20
+
+
+def test_someone_arriving_is_spared_as_well_and_the_oldest_of_the_rest_goes():
+    state = crowd(20, n1="entering", n2="on_stage", n3="gone")
+    plan = {
+        "scene": {"location": "the hall", "npc_ids": ["n2"]},
+        "update": {"npcs": [{"name": "Marek"}, {"name": "Sam"}]},
+    }
+    result = apply_plan(state, plan)
+    # n3 and n4 are simply the oldest not present: the order of going is unchanged.
+    assert ids(result) == ["n1", "n2"] + [f"n{i}" for i in range(5, 23)]
+
+
+def test_an_npc_removed_in_the_same_plan_makes_room_for_the_new_one():
+    state = crowd(20)
+    plan = {"update": {"npcs": [{"name": "Marek"}]}, "remove": {"npcs": ["n7"]}}
+    result = apply_plan(state, plan)
+    assert len(result["npcs"]) == 20 and "n1" in ids(result) and "n7" not in ids(result)
+    assert result["npcs"][-1] == {"name": "Marek", "id": "n21", "status": "planned"}
+
+
+def test_the_limit_still_holds_when_everyone_is_in_the_scene():
+    state = crowd(20, status="on_stage")
+    roster = [f"n{i}" for i in range(1, 22)]
+    plan = {
+        "scene": {"location": "the hall", "npc_ids": roster},
+        "update": {"npcs": [{"id": "n21", "name": "Marek", "status": "on_stage"}]},
+    }
+    assert ids(apply_plan(state, plan)) == roster[1:]
+    # The roster then names someone who is gone, so that plan is repaired, as before.
+    assert plan_needs_repair(state, plan) is True
+
+
+def test_under_the_limit_nothing_is_reordered_or_dropped():
+    state = crowd(19, n1="gone")
+    result = apply_plan(state, {"update": {"npcs": [{"name": "Marek"}]}})
+    assert ids(result) == [f"n{i}" for i in range(1, 21)]
+
+
+def test_other_lists_still_drop_their_oldest_at_the_limit():
+    state = {"threads": [{"id": f"t{i}", "title": f"thread {i}", "status": "rising"} for i in range(1, 11)]}
+    result = apply_plan(state, {"update": {"threads": [{"title": "a rival"}]}})
+    assert [t["id"] for t in result["threads"]] == [f"t{i}" for i in range(2, 12)]
+
+
+def test_a_new_milestone_at_the_limit_does_not_push_out_the_current_one():
+    from open_webui.utils.game_master import ARC_MILESTONES, merge_arc
+
+    arc = {"destination": "a reckoning", "milestones": [
+        {"id": f"m{i}", "beat": f"beat {i}", "status": "current" if i == 1 else "ahead"}
+        for i in range(1, ARC_MILESTONES + 1)
+    ]}
+    merged = merge_arc(arc, {"milestones": [{"id": "m9", "beat": "the fire"}]})
+    assert [m["id"] for m in merged["milestones"]] == ["m1", "m3", "m4", "m5", "m6", "m7", "m8", "m9"]
+    assert [m["status"] for m in merged["milestones"]].count("current") == 1
+    assert merged["milestones"][0]["status"] == "current"
+
+    # With the oldest ones reached, they go first, exactly as before.
+    arc["milestones"][0]["status"], arc["milestones"][1]["status"] = "reached", "current"
+    merged = merge_arc(arc, {"milestones": [{"id": "m9", "beat": "the fire"}]})
+    assert [m["id"] for m in merged["milestones"]] == [f"m{i}" for i in range(2, 10)]
+    assert len(arc["milestones"]) == ARC_MILESTONES
