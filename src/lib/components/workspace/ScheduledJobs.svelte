@@ -38,6 +38,16 @@
 	// In work mode a job on a private chat is not listed: its title and message would show.
 	$: visibleJobs = jobs.filter((job) => !$hiddenChatIds.has(job.chat_id));
 
+	// Work mode switched on while such a job is open in the form or in the delete question:
+	// put it away, as its row is.
+	$: if (showEditor && editingJob?.chat_id && $hiddenChatIds.has(editingJob.chat_id)) {
+		showEditor = false;
+	}
+	$: if (pendingDelete && $hiddenChatIds.has(pendingDelete.chat_id)) {
+		showDeleteConfirm = false;
+		pendingDelete = null;
+	}
+
 	$: t = (key: string, options?: Record<string, unknown>) => $i18n.t(key, options);
 
 	onMount(async () => {
