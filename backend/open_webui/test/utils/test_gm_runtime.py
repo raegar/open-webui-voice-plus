@@ -517,6 +517,80 @@ def test_a_cancelled_pass_frees_the_chat(env):
     assert gm.is_running("chat") is False
 
 
+# --- a model that never answers -----------------------------------------------------
+
+
+async def hang():
+    await asyncio.Event().wait()
+
+
+def test_a_model_that_never_answers_times_out_and_frees_the_chat(env, monkeypatch):
+    monkeypatch.setattr(gm, "GM_CALL_TIMEOUT_SECONDS", 0.05)
+    env.replies += [hang, plan_reply()]
+
+    assert run_pass(env, "a1", event_emitter=env.emitter) is None
+    (failed,) = env.table.entries
+    assert failed.error == "The GM's model did not answer within 0 seconds."
+    assert failed.state is None and statuses(env) == ["running", "error"]
+    assert gm.is_running("chat") is False and not gm._lock("chat").locked()
+    # The chat is not stuck: the next reply's pass runs.
+    assert run_pass(env, "a2").note == "Sam: hold firm."
+
+
+def test_table_talk_that_never_gets_an_answer_times_out(env, monkeypatch):
+    monkeypatch.setattr(gm, "TALK_CALL_TIMEOUT_SECONDS", 0.05)
+    env.replies.append(hang)
+    entry, scheduled = run_talk(env, "a1", "hello?", monkeypatch)
+    assert entry is None and scheduled == []
+    assert "did not answer within" in env.table.entries[-1].error
+    assert gm.is_running("chat") is False and not gm._lock("chat").locked()
+
+
+def test_a_timeout_further_down_the_stack_reports_the_time_actually_waited(env):
+    env.replies.append(asyncio.TimeoutError())
+    assert run_pass(env, "a1") is None
+    assert env.table.entries[-1].error == "The GM's model did not answer within 0 seconds."
+
+
+def test_the_limits_leave_room_for_a_slow_model_to_use_its_whole_budget():
+    # About five tokens a second, with nothing cut off that is still working.
+    assert gm.GM_CALL_TIMEOUT_SECONDS >= gm.MAX_TOKENS / 5
+    assert gm.TALK_CALL_TIMEOUT_SECONDS >= gm.TALK_MAX_TOKENS / 5
+    assert gm.PORTRAIT_PROMPT_TIMEOUT_SECONDS >= gm.PORTRAIT_PROMPT_TOKENS / 5
+
+
+# --- the portrait prompt writer -----------------------------------------------------
+
+NPC = {"id": "n1", "name": "Marek", "card": "the nephew", "look": "a man in a grey wool overcoat"}
+WRITTEN = "A tall man in a grey wool overcoat stands in a doorway, rain on his shoulders, watchful and still."
+
+
+def write_prompt(env, **kwargs):
+    return asyncio.run(gm.write_portrait_prompt(env.request, env.user, "m", NPC, **kwargs))
+
+
+def test_a_portrait_prompt_is_written_by_the_model_without_filters(env):
+    env.replies.append(prose_reply(f"<think>plan</think>{WRITTEN}"))
+    assert write_prompt(env, direction="more menacing") == WRITTEN
+    (call,) = env.calls
+    assert call["bypass_filter"] is True and call["bypass_system_prompt"] is True
+    assert call["form"]["metadata"] == {"task": "game_master_portrait"}
+    assert call["form"]["max_completion_tokens"] == gm.PORTRAIT_PROMPT_TOKENS
+    assert "more menacing" in call["form"]["messages"][1]["content"]
+
+
+def test_a_portrait_is_drawn_from_the_template_when_the_writer_fails(env, monkeypatch):
+    from open_webui.utils.videos.portrait import build_portrait_prompt
+
+    template = build_portrait_prompt(NPC["look"])
+    monkeypatch.setattr(gm, "PORTRAIT_PROMPT_TIMEOUT_SECONDS", 0.05)
+    env.replies += [hang, RuntimeError("boom"), prose_reply("I can't help with that.")]
+    assert [write_prompt(env) for _ in range(3)] == [template] * 3
+    # No model to ask: the template, and no call.
+    env.request.app.state.MODELS.clear()
+    assert write_prompt(env) == template and len(env.calls) == 3
+
+
 # --- the first reply and the opening ------------------------------------------------
 
 

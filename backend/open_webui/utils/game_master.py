@@ -1506,6 +1506,64 @@ def inject_director_notes(
 
 _UNSET = object()
 
+# The longest one model call may take. Open WebUI sets no limit of its own unless
+# AIOHTTP_CLIENT_TIMEOUT is set, and a pass holds the chat's lock while it waits, so
+# a provider that accepted a request and never answered left the GM "planning" until
+# the next restart. Set far above any working call: each allows the call's whole
+# token budget at about five tokens a second, which is a slow local model. A plan
+# normally takes under a minute.
+GM_CALL_TIMEOUT_SECONDS = 1800
+TALK_CALL_TIMEOUT_SECONDS = 900
+PORTRAIT_PROMPT_TIMEOUT_SECONDS = 600
+
+
+async def _complete(
+    request: Any,
+    user: Any,
+    model: str,
+    messages: list[dict],
+    max_tokens: int,
+    task: str = "game_master",
+    chat_id: str = "",
+    timeout: Optional[float] = None,
+) -> tuple[str, str, int]:
+    """One non-streamed model call for the GM: (content, model reasoning, tokens).
+
+    No filters: the persistent memory pipeline must never store the GM's plans. No
+    model system prompt: the GM must not play a persona. Raises on a provider error,
+    or when the model has not answered within timeout seconds.
+    """
+    from open_webui.utils.chat import generate_chat_completion
+
+    # Read here rather than as a default, so the limit can be changed at run time.
+    timeout = GM_CALL_TIMEOUT_SECONDS if timeout is None else timeout
+    metadata = {"task": task}
+    if chat_id:
+        metadata["chat_id"] = chat_id
+    started = time.monotonic()
+    try:
+        response = await asyncio.wait_for(
+            generate_chat_completion(
+                request,
+                form_data={
+                    "model": model,
+                    "messages": messages,
+                    "stream": False,
+                    _token_key(request.app.state.MODELS, model): max_tokens,
+                    "metadata": metadata,
+                },
+                user=user,
+                bypass_filter=True,
+                bypass_system_prompt=True,
+            ),
+            timeout,
+        )
+    except asyncio.TimeoutError:
+        # The time actually waited: a timeout further down the stack lands here too.
+        waited = time.monotonic() - started
+        raise ValueError(f"The GM's model did not answer within {waited:.0f} seconds.") from None
+    return _reply_parts(response)
+
 
 async def run_gm_pass(
     request: Any,
@@ -1534,7 +1592,6 @@ async def run_gm_pass(
     from open_webui.models.chats import Chats
     from open_webui.models.game_master import GameMaster
     from open_webui.models.video_characters import VideoCharacters
-    from open_webui.utils.chat import generate_chat_completion
     from open_webui.utils.chat_instructions import get_stored_chat_instructions
     from open_webui.utils.misc import get_message_list
 
@@ -1630,23 +1687,9 @@ async def run_gm_pass(
                     talk_reply=talk_reply,
                     rejected_note=rejected_note,
                 )
-                token_key = _token_key(models, gm_model)
-                response = await generate_chat_completion(
-                    request,
-                    form_data={
-                        "model": gm_model,
-                        "messages": gm_messages,
-                        "stream": False,
-                        token_key: MAX_TOKENS,
-                        "metadata": {"task": "game_master", "chat_id": chat_id},
-                    },
-                    user=user,
-                    # No filters: the persistent memory pipeline must never store the
-                    # GM's plans. No model system prompt: the GM must not play a persona.
-                    bypass_filter=True,
-                    bypass_system_prompt=True,
+                content, model_reasoning, tokens = await _complete(
+                    request, user, gm_model, gm_messages, MAX_TOKENS, chat_id=chat_id
                 )
-                content, model_reasoning, tokens = _reply_parts(response)
                 reasoning, plan = parse_gm_reply(content)
                 opening_pass = kind == "setup" and is_opening(state, chain)
 
@@ -1664,25 +1707,19 @@ async def run_gm_pass(
                     # One repair turn also covers a missing complete scene roster, an
                     # opening pass that forgot the opening scene card, and an arc pass
                     # that came back without an arc.
-                    response = await generate_chat_completion(
+                    repair, repair_reasoning, repair_tokens = await _complete(
                         request,
-                        form_data={
-                            "model": gm_model,
-                            "messages": build_repair_messages(
-                                gm_messages,
-                                content,
-                                needs_opening=lacks_opening(plan),
-                                needs_arc=lacks_arc(plan),
-                            ),
-                            "stream": False,
-                            token_key: MAX_TOKENS,
-                            "metadata": {"task": "game_master", "chat_id": chat_id},
-                        },
-                        user=user,
-                        bypass_filter=True,
-                        bypass_system_prompt=True,
+                        user,
+                        gm_model,
+                        build_repair_messages(
+                            gm_messages,
+                            content,
+                            needs_opening=lacks_opening(plan),
+                            needs_arc=lacks_arc(plan),
+                        ),
+                        MAX_TOKENS,
+                        chat_id=chat_id,
                     )
-                    repair, repair_reasoning, repair_tokens = _reply_parts(response)
                     tokens += repair_tokens
                     if repair_reasoning:
                         model_reasoning = (model_reasoning + "\n\n" + repair_reasoning).strip()
@@ -1798,7 +1835,6 @@ async def run_table_talk(
     from open_webui.models.chats import Chats
     from open_webui.models.game_master import GameMaster
     from open_webui.models.video_characters import VideoCharacters
-    from open_webui.utils.chat import generate_chat_completion
     from open_webui.utils.chat_instructions import get_stored_chat_instructions
     from open_webui.utils.misc import get_message_list
 
@@ -1855,20 +1891,15 @@ async def run_table_talk(
                     ],
                     talk=talk,
                 )
-                response = await generate_chat_completion(
+                content, model_reasoning, tokens = await _complete(
                     request,
-                    form_data={
-                        "model": gm_model,
-                        "messages": talk_messages,
-                        "stream": False,
-                        _token_key(models, gm_model): TALK_MAX_TOKENS,
-                        "metadata": {"task": "game_master", "chat_id": chat_id},
-                    },
-                    user=user,
-                    bypass_filter=True,
-                    bypass_system_prompt=True,
+                    user,
+                    gm_model,
+                    talk_messages,
+                    TALK_MAX_TOKENS,
+                    chat_id=chat_id,
+                    timeout=TALK_CALL_TIMEOUT_SECONDS,
                 )
-                content, model_reasoning, tokens = _reply_parts(response)
                 reply = _clip(clean_talk_reply(content), 8000)
                 fields = {
                     "message_id": message_id or "",
@@ -1992,7 +2023,6 @@ async def write_portrait_prompt(
     Falls back to the neutral reference template if there is no model or the model
     gives nothing usable, so a portrait is always drawn.
     """
-    from open_webui.utils.chat import generate_chat_completion
     from open_webui.utils.videos.portrait import (
         build_portrait_prompt,
         build_portrait_writer_messages,
@@ -2006,22 +2036,17 @@ async def write_portrait_prompt(
         writer = resolve_gm_model(models, model_id, override) if model_id or override else ""
         if writer not in models:
             return fallback
-        response = await generate_chat_completion(
+        content, _, _ = await _complete(
             request,
-            form_data={
-                "model": writer,
-                "messages": build_portrait_writer_messages(
-                    _text(npc.get("name")), _text(npc.get("card")), look, _text(direction)
-                ),
-                "stream": False,
-                _token_key(models, writer): PORTRAIT_PROMPT_TOKENS,
-                "metadata": {"task": "game_master_portrait"},
-            },
-            user=user,
-            bypass_filter=True,
-            bypass_system_prompt=True,
+            user,
+            writer,
+            build_portrait_writer_messages(
+                _text(npc.get("name")), _text(npc.get("card")), look, _text(direction)
+            ),
+            PORTRAIT_PROMPT_TOKENS,
+            task="game_master_portrait",
+            timeout=PORTRAIT_PROMPT_TIMEOUT_SECONDS,
         )
-        content, _, _ = _reply_parts(response)
         prompt = clean_portrait_prompt(content)
         # A refusal or a stub is no better than the template.
         return prompt if len(prompt) >= 80 else fallback
