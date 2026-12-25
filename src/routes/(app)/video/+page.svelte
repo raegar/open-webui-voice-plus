@@ -4,7 +4,6 @@
 	import { toast } from 'svelte-sonner';
 
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
-	import { excludeAttachedNpcs } from '$lib/utils/sceneCast';
 	import { pruneUnspokenVoices, silenceProductionPrompt } from '$lib/utils/voiceCasting';
 	import {
 		parseTrackedJobs,
@@ -14,6 +13,15 @@
 	import { createJobId } from '$lib/utils/videoStudio/jobId';
 	import { modelToPersist } from '$lib/utils/videoStudio/promptModel';
 	import { createSentBriefs } from '$lib/utils/videoStudio/sentBriefs';
+	import {
+		MAX_REFERENCE_IMAGES,
+		buildReferenceSheet,
+		highestPictureCited,
+		orderRoster,
+		removalShiftsNumbers,
+		type RosterEntry,
+		type SheetEntry
+	} from '$lib/utils/videoStudio/referenceSheet';
 	import {
 		sceneReferencesInUse,
 		workflowModeOfVideo,
@@ -50,8 +58,6 @@
 	type AspectRatio = '16:9' | '9:16' | '1:1';
 	type Megapixels = 0.2 | 0.4;
 	type Duration = 3 | 5 | 10 | 15;
-	// MiniMaxH3ReferenceToVideo caps standalone ref_audios at 3.
-	const MAX_REFERENCE_AUDIOS = 3;
 	type FrameAsset = {
 		name: string;
 		type: string;
@@ -62,6 +68,9 @@
 		// Which roster entry this slot stands for, when it came from one. Kept when the
 		// picture is swapped, because the slot still means that character in the brief.
 		origin?: string;
+		// The key of that roster entry. The reference sheet is built from these, so it
+		// always cites the <Picture N> numbers of the pictures attached right now.
+		originKey?: string;
 		// Set when the picture is a file already on the server, so submitting sends the
 		// id rather than uploading it again. A swapped picture has none.
 		fileId?: string;
@@ -234,11 +243,25 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	let continuationSource: GeneratedVideo | null = null;
 	let sceneContext: string | null = null;
 	let sceneChatId: string | null = null;
-	let sceneCharacters: string | null = null;
+	// The handed-over cast in sheet order. The sheet given to the drafting model and
+	// the recordings in <Audio N> order are worked out from it and from the pictures
+	// attached right now, so removing a picture renumbers the sheet with it. Neither
+	// is ever assigned directly.
+	let sceneRoster: SheetEntry[] = [];
+	$: referenceSheet = buildReferenceSheet(
+		sceneRoster,
+		referenceImages.map((image) => image.originKey)
+	);
+	$: sceneCharacters = referenceSheet.summary;
+	$: sceneVoices = referenceSheet.voices;
+	// Set when a picture is removed from under a prompt that was written with it there.
+	let picturesRemovedSinceDraft = false;
+	$: if (!productionPrompt.trim()) picturesRemovedSinceDraft = false;
+	$: missingPictureCited =
+		workflowMode === 'reference' && highestPictureCited(productionPrompt) > referenceImages.length;
+	$: pictureNumbersShifted = workflowMode === 'reference' && picturesRemovedSinceDraft;
 	// Names of the people in the handed-over cast, for the POV subject picker.
 	let sceneCastNames: string[] = [];
-	// Voice reference file ids, in the same order as the <Audio N> labels.
-	let sceneVoices: string[] = [];
 	let capturingFrame = false;
 	let scrollContainer: HTMLDivElement;
 	let firstFileInput: HTMLInputElement;
@@ -424,7 +447,6 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 		}
 		// Any manual mode change means the starting image is no longer a continuation.
 		continuationSource = null;
-		if (mode !== 'reference') sceneVoices = [];
 		markPromptForReview();
 	};
 
@@ -521,6 +543,11 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 	};
 
 	const removeReferenceImage = (index: number) => {
+		// Every later picture moves down one number, and the prompt on screen still
+		// cites the old ones.
+		if (productionPrompt.trim() && removalShiftsNumbers(index, referenceImages.length)) {
+			picturesRemovedSinceDraft = true;
+		}
 		referenceImages = referenceImages.filter((_, itemIndex) => itemIndex !== index);
 		markPromptForReview();
 	};
@@ -550,9 +577,9 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 		try {
 			const frame = await readFrame(file);
 			if (!referenceImages.includes(target)) return;
-			const origin = target.origin;
+			const { origin, originKey } = target;
 			referenceImages = referenceImages.map((item) =>
-				item === target ? { ...frame, origin } : item
+				item === target ? { ...frame, origin, originKey } : item
 			);
 			markPromptForReview();
 		} catch (error) {
@@ -685,137 +712,50 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 					? 'first-and-last-frame interpolation'
 					: 'reference-to-video using the ordered Picture labels';
 
-	// Turn a handed-over roster into reference frames. The <Picture N> numbering is
-	// positional, so the summary must record which indices belong to which character
-	// or the model will attribute the wrong face to the wrong name.
 	// Turn a handed-over roster into reference frames. <Picture N> numbering is
-	// positional, so every entry records the indices it owns, or the model attributes
-	// the wrong picture to the wrong subject. Characters are emitted first so their
-	// indices stay stable when scene references are added or removed.
+	// positional, so each picture is tagged with the roster entry it stands for, and
+	// the reference sheet is worked out from those tags (see referenceSheet.ts), or
+	// the model attributes the wrong picture to the wrong subject. Characters come
+	// first so their numbers stay stable when scene references are added or removed.
 	const loadCharacterReferences = async (
-		roster: {
-			name?: string;
-			description?: string;
-			imageFileIds?: string[];
-			voiceFileId?: string;
-			kind?: string;
-			appliesTo?: string;
-			outfit?: string;
-			outfitDescription?: string;
-			state?: string;
-		}[]
+		roster: RosterEntry[]
 	): Promise<{
 		images: FrameAsset[];
-		voices: string[];
+		entries: SheetEntry[];
 		castNames: string[];
-		summary: string | null;
 		/** Game Master NPCs who had a portrait but found no reference slot left. */
 		unpictured: string[];
 	}> => {
+		const entries = orderRoster(roster);
 		const images: FrameAsset[] = [];
-		const voices: string[] = [];
-		// Built with an explicit constant rather than an inline escape: this file has
-		// been bitten twice by escaping in edit tooling.
-		const NL = '\n';
-		const cast: string[] = [];
-		const castNames: string[] = [];
-		const settingRefs: string[] = [];
-		const wardrobe: string[] = [];
 		const unpictured: string[] = [];
-
-		const kindOf = (entry: { kind?: string }) => entry?.kind ?? 'character';
-		// Characters first, then references, then the Game Master's NPCs, preserving
-		// order within each group. NPCs come last so they only take slots the chat's own
-		// characters and references leave free.
-		const ordered = [
-			...roster.filter((e) => kindOf(e) === 'character'),
-			...roster.filter((e) => kindOf(e) !== 'character' && kindOf(e) !== 'npc'),
-			...excludeAttachedNpcs(
-				roster.filter((e) => kindOf(e) === 'npc'),
-				roster
-			)
-		];
-
-		for (const entry of ordered) {
+		for (const entry of entries) {
 			const fileIds = Array.isArray(entry?.imageFileIds) ? entry.imageFileIds : [];
-			const indices: number[] = [];
+			let placed = 0;
 			for (const fileId of fileIds) {
-				if (images.length >= 9) break;
+				if (images.length >= MAX_REFERENCE_IMAGES) break;
 				try {
 					const frame = await loadFrameFromFile(fileId, entry?.name ?? 'reference');
-					images.push({ ...frame, origin: entry?.name, fileId });
-					indices.push(images.length);
+					images.push({ ...frame, origin: entry?.name, originKey: entry.key, fileId });
+					placed += 1;
 				} catch (error) {
 					console.error(error);
 				}
 			}
-			// An NPC without a picture is still in the scene: describe them from text.
-			if (indices.length === 0 && kindOf(entry) === 'npc' && entry?.name?.trim()) {
-				if (fileIds.length > 0) unpictured.push(entry.name.trim());
-				const description = entry?.description?.trim() || 'No written description provided.';
-				cast.push(
-					`${entry.name.trim()} — no reference picture and no voice recording. Describe them in full from this text: ${description}`
-				);
-				castNames.push(entry.name.trim());
-				continue;
-			}
-			if (indices.length === 0) continue;
-
-			const pictures = indices.map((index) => `<Picture ${index}>`).join(', ');
-			const name = entry?.name ?? 'Unnamed';
-			const description =
-				entry?.description?.trim() || 'No written description provided; rely on the images.';
-			const kind = entry?.kind ?? 'character';
-
-			if (kind === 'location') {
-				settingRefs.push(
-					`${name} — ${pictures}. Mark fully_preserved. This is the environment the scene takes place in, not a person: it never speaks, moves of its own accord, or is treated as a subject. ${description}`
-				);
-			} else if (kind === 'outfit') {
-				const target = entry?.appliesTo || 'whichever person wears it';
-				wardrobe.push(
-					`${name} — ${pictures}. Mark attribute_transfer onto ${target}: take the garments only. Never take the face or body of whoever is pictured wearing them, or the background, room, lighting, pose, camera angle or framing of these pictures: they are a clothing catalogue, not a frame of the scene. ${description}`
-				);
-			} else {
-				// A voice only earns an <Audio N> label if the character is actually shown.
-				let audioLabel = '';
-				// The server reads the voice by id, so it is never downloaded here.
-				if (entry?.voiceFileId && voices.length < MAX_REFERENCE_AUDIOS) {
-					voices.push(entry.voiceFileId);
-					audioLabel = ` Their speaking voice is <Audio ${voices.length}>.`;
-				} else {
-					audioLabel = ' No voice recording.';
-				}
-				// Clothing is layered: a chosen outfit replaces the clothing in the library
-				// description, and present state overrides both, since it records what has
-				// changed during the scene.
-				const outfit = entry?.outfit?.trim();
-				const inWardrobe =
-					!!outfit && roster.some((e) => e?.kind === 'outfit' && e?.name?.trim() === outfit);
-				const outfitDetail = entry?.outfitDescription?.trim();
-				const outfitLine = outfit
-					? ` They are wearing ${outfit}${inWardrobe ? ' (see WARDROBE)' : outfitDetail ? `: ${outfitDetail}` : ''} — this replaces any clothing in the description.`
-					: '';
-				const state = entry?.state?.trim();
-				const stateLine = state
-					? ` Right now they are: ${state} — this overrides any clothing in the description${outfit ? ' and the outfit' : ''}.`
-					: '';
-				cast.push(`${name} — ${pictures}.${audioLabel} ${description}${outfitLine}${stateLine}`);
-				if (entry?.name?.trim()) castNames.push(entry.name.trim());
+			if (
+				placed === 0 &&
+				(entry?.kind ?? 'character') === 'npc' &&
+				entry?.name?.trim() &&
+				fileIds.length > 0
+			) {
+				unpictured.push(entry.name.trim());
 			}
 		}
-
-		const sections: string[] = [];
-		if (cast.length) sections.push('CAST' + NL + cast.join(NL));
-		if (settingRefs.length) sections.push('SETTING' + NL + settingRefs.join(NL));
-		if (wardrobe.length) sections.push('WARDROBE' + NL + wardrobe.join(NL));
-		return {
-			images,
-			voices,
-			castNames: [...new Set(castNames)],
-			summary: sections.length ? sections.join(NL + NL) : null,
-			unpictured
-		};
+		const sheet = buildReferenceSheet(
+			entries,
+			images.map((image) => image.originKey)
+		);
+		return { images, entries, castNames: sheet.castNames, unpictured };
 	};
 
 	const loadFrameFromFile = async (fileId: string, label: string): Promise<FrameAsset> => {
@@ -890,25 +830,23 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 			// A roster turns this into a Ref2VA generation. Images arrive as file ids and
 			// are fetched here, because Ref2VA needs the pixels at generation time.
 			const roster = Array.isArray(handoff?.characters) ? handoff.characters : [];
-			const loaded = await loadCharacterReferences(roster);
-			if (loaded.unpictured.length) {
+			const references = await loadCharacterReferences(roster);
+			if (references.unpictured.length) {
 				toast.info(
-					`Reference pictures are full (9 max), so ${loaded.unpictured.join(', ')} ${
-						loaded.unpictured.length === 1 ? 'is' : 'are'
+					`Reference pictures are full (9 max), so ${references.unpictured.join(', ')} ${
+						references.unpictured.length === 1 ? 'is' : 'are'
 					} described from text instead.`
 				);
 			}
-			if (loaded.images.length > 0) {
+			if (references.images.length > 0) {
 				selectMode('reference');
-				referenceImages = loaded.images;
-				sceneVoices = loaded.voices ?? [];
-				sceneCharacters = loaded.summary;
-				sceneCastNames = loaded.castNames;
+				referenceImages = references.images;
+				sceneRoster = references.entries;
+				sceneCastNames = references.castNames;
 			} else {
 				// No usable references: fall back to the plain text-to-video path.
 				selectMode('text');
-				sceneVoices = [];
-				sceneCharacters = null;
+				sceneRoster = [];
 				sceneCastNames = [];
 			}
 			return true;
@@ -921,8 +859,7 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 	const clearSceneContext = () => {
 		sceneContext = null;
 		sceneChatId = null;
-		sceneCharacters = null;
-		sceneVoices = [];
+		sceneRoster = [];
 		// A cast member chosen as the POV subject stays chosen, as typed-in text.
 		const pov = povChoice === POV_OTHER ? povOther : povChoice;
 		sceneCastNames = [];
@@ -1044,6 +981,7 @@ Write the final MiniMax H3 production brief now.`
 				}
 			}
 			productionPrompt = draft;
+			picturesRemovedSinceDraft = false;
 			revisionUndo = null;
 			draftedStyle = styleForDraft;
 			draftedPov = povForDraft;
@@ -1584,6 +1522,7 @@ Write the complete revised brief now.`
 		selectMode(mode);
 		// A clip made this visit gets the brief as written, not as pruned for sending.
 		productionPrompt = sentBriefs.forReuse(video.prompt);
+		picturesRemovedSinceDraft = false;
 		revisionUndo = null;
 		promptApproved = false;
 		if (['16:9', '9:16', '1:1'].includes(video.aspect_ratio)) {
@@ -2351,7 +2290,7 @@ Write the complete revised brief now.`
 							a closing note that nobody speaks.
 						</p>
 					{/if}
-					{#if promptLooks.length || promptSpokenWords > promptSpeechBudget}
+					{#if promptLooks.length || promptSpokenWords > promptSpeechBudget || missingPictureCited || pictureNumbersShifted}
 						<ul
 							class="mt-3 list-disc space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 pl-7 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
 						>
@@ -2364,6 +2303,22 @@ Write the complete revised brief now.`
 								<li>
 									{promptSpokenWords} spoken words is over the {promptSpeechBudget} that fit in {duration}s.
 									Expect garbled speech.
+								</li>
+							{/if}
+							{#if missingPictureCited}
+								<li>
+									It cites &lt;Picture {highestPictureCited(productionPrompt)}&gt;, but {referenceImages.length ===
+									0
+										? 'no reference pictures are'
+										: referenceImages.length === 1
+											? 'only 1 reference picture is'
+											: `only ${referenceImages.length} reference pictures are`} attached.
+								</li>
+							{/if}
+							{#if pictureNumbersShifted}
+								<li>
+									A reference picture was removed after this prompt was written, so its &lt;Picture
+									N&gt; numbers may now point at different pictures. Redraft it, or check each tag.
 								</li>
 							{/if}
 						</ul>
