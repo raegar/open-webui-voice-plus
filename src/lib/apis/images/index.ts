@@ -1,4 +1,5 @@
 import { IMAGES_API_BASE_URL } from '$lib/constants';
+import { validationErrorText } from '$lib/utils/jsonParams';
 
 export const getConfig = async (token: string = '') => {
 	let error = null;
@@ -53,7 +54,8 @@ export const updateConfig = async (token: string = '', config: object) => {
 		.catch((err) => {
 			console.error(err);
 			if ('detail' in err) {
-				error = err.detail;
+				// A setting of the wrong type is refused with a list of problems, not a string.
+				error = Array.isArray(err.detail) ? validationErrorText(err.detail) : err.detail;
 			} else {
 				error = 'Server connection failed';
 			}

@@ -13,6 +13,7 @@
 		updateConfig,
 		verifyConfigUrl,
 	} from "$lib/apis/images";
+	import { parseJsonObject } from "$lib/utils/jsonParams";
 	import Spinner from "$lib/components/common/Spinner.svelte";
 	import SensitiveInput from "$lib/components/common/SensitiveInput.svelte";
 	import Switch from "$lib/components/common/Switch.svelte";
@@ -135,18 +136,18 @@
 			return null;
 		}
 
+		// A typo in an Additional Parameters field: say so and save nothing.
+		const automatic1111Params = parseJsonObject(config.AUTOMATIC1111_PARAMS);
+		const openaiParams = parseJsonObject(config.IMAGES_OPENAI_API_PARAMS);
+		if (automatic1111Params === null || openaiParams === null) {
+			toast.error($i18n.t("Invalid JSON format for Parameters"));
+			return null;
+		}
+
 		const res = await updateConfig(localStorage.token, {
 			...config,
-			AUTOMATIC1111_PARAMS:
-				typeof config.AUTOMATIC1111_PARAMS === "string" &&
-				config.AUTOMATIC1111_PARAMS.trim() !== ""
-					? JSON.parse(config.AUTOMATIC1111_PARAMS)
-					: {},
-			IMAGES_OPENAI_API_PARAMS:
-				typeof config.IMAGES_OPENAI_API_PARAMS === "string" &&
-				config.IMAGES_OPENAI_API_PARAMS.trim() !== ""
-					? JSON.parse(config.IMAGES_OPENAI_API_PARAMS)
-					: {},
+			AUTOMATIC1111_PARAMS: automatic1111Params,
+			IMAGES_OPENAI_API_PARAMS: openaiParams,
 		}).catch((error) => {
 			toast.error(`${error}`);
 			return null;
@@ -177,13 +178,20 @@
 
 	const saveHandler = async () => {
 		loading = true;
+		try {
+			await saveConfig();
+		} finally {
+			// However the save ends, the Save button must come back.
+			loading = false;
+		}
+	};
 
+	const saveConfig = async () => {
 		if (config?.COMFYUI_WORKFLOW) {
 			if (!validateJSON(config?.COMFYUI_WORKFLOW)) {
 				toast.error(
 					$i18n.t("Invalid JSON format for ComfyUI Workflow."),
 				);
-				loading = false;
 				return;
 			}
 
@@ -208,7 +216,6 @@
 				toast.error(
 					$i18n.t("Invalid JSON format for ComfyUI Edit Workflow."),
 				);
-				loading = false;
 				return;
 			}
 
@@ -231,8 +238,6 @@
 		if (res) {
 			dispatch("save");
 		}
-
-		loading = false;
 	};
 
 	onMount(async () => {
@@ -245,6 +250,9 @@
 			if (res) {
 				config = res;
 			}
+
+			// The settings could not be loaded: the toast above said why.
+			if (!config) return;
 
 			if (config.ENABLE_IMAGE_GENERATION) {
 				getModels();
@@ -487,6 +495,8 @@
 												"Enter Number of Steps (e.g. 50)",
 											)}
 											bind:value={config.IMAGE_STEPS}
+											inputmode="numeric"
+											pattern="[0-9]+"
 											required
 										/>
 									</Tooltip>
@@ -671,7 +681,9 @@
 										type="button"
 										aria-label="verify connection"
 										on:click={async () => {
-											await updateConfigHandler();
+											// Verify what was just saved, not an older setting.
+											const saved = await updateConfigHandler();
+											if (!saved) return;
 											const res = await verifyConfigUrl(
 												localStorage.token,
 											).catch((error) => {
@@ -817,7 +829,9 @@
 										type="button"
 										aria-label="verify connection"
 										on:click={async () => {
-											await updateConfigHandler();
+											// Verify what was just saved, not an older setting.
+											const saved = await updateConfigHandler();
+											if (!saved) return;
 											const res = await verifyConfigUrl(
 												localStorage.token,
 											).catch((error) => {
@@ -1352,7 +1366,9 @@
 										type="button"
 										aria-label="verify connection"
 										on:click={async () => {
-											await updateConfigHandler();
+											// Verify what was just saved, not an older setting.
+											const saved = await updateConfigHandler();
+											if (!saved) return;
 											const res = await verifyConfigUrl(
 												localStorage.token,
 											).catch((error) => {
