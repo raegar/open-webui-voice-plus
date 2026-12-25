@@ -1,0 +1,405 @@
+"""The image router's fork-added logic and its Automatic1111/Forge request.
+
+Nothing here talks to a real image backend: ``requests.get``/``requests.post`` on the
+router module and ``upload_image`` are replaced, so the tests see exactly what the
+router would have sent and what it does with each kind of answer.
+
+Each test drives its own event loop rather than using pytest-asyncio, which is not
+installed in the runtime image.
+"""
+
+import asyncio
+import base64
+from types import SimpleNamespace
+
+import pytest
+
+from open_webui.routers import images
+
+# What A1111 returns for one picture: base64 without a data: prefix.
+PNG_B64 = base64.b64encode(b"not-really-a-png").decode()
+
+
+def make_request(**config):
+    """A request carrying only the settings the router reads."""
+    defaults = dict(
+        ENABLE_IMAGE_GENERATION=True,
+        IMAGE_GENERATION_ENGINE="automatic1111",
+        IMAGE_GENERATION_MODEL="",
+        IMAGE_SIZE="512x768",
+        IMAGE_STEPS=20,
+        AUTOMATIC1111_BASE_URL="http://forge.test",
+        AUTOMATIC1111_API_AUTH=None,
+        AUTOMATIC1111_PARAMS={},
+        USER_PERMISSIONS={},
+    )
+    defaults.update(config)
+    return SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(**defaults)))
+    )
+
+
+class FakeResponse:
+    """The parts of requests.Response the router touches."""
+
+    def __init__(self, status_code=200, body=None, text=None, headers=None):
+        self.status_code = status_code
+        self._body = body
+        self.text = text if text is not None else ""
+        self.headers = headers or {}
+        self.content = b""
+
+    @property
+    def ok(self):
+        return self.status_code < 400
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+        return self._body
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise RuntimeError(f"{self.status_code} Server Error")
+
+
+ADMIN = SimpleNamespace(id="u1", role="admin")
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    """Record every HTTP call and upload; answer txt2img with one picture by default."""
+    calls = SimpleNamespace(
+        posts=[],
+        gets=[],
+        uploads=[],
+        post_response=FakeResponse(body={"images": [PNG_B64], "info": "{}"}),
+    )
+
+    def fake_post(*args, **kwargs):
+        calls.posts.append(kwargs)
+        return calls.post_response
+
+    def fake_get(*args, **kwargs):
+        calls.gets.append(kwargs)
+        raise AssertionError("the image router made an unexpected GET")
+
+    def fake_upload(request, image_data, content_type, metadata, user, db=None):
+        calls.uploads.append(
+            SimpleNamespace(
+                image_data=image_data, content_type=content_type, metadata=metadata
+            )
+        )
+        return SimpleNamespace(id="f1"), "/api/v1/files/f1/content"
+
+    monkeypatch.setattr(images.requests, "post", fake_post)
+    monkeypatch.setattr(images.requests, "get", fake_get)
+    monkeypatch.setattr(images, "upload_image", fake_upload)
+    return calls
+
+
+def generate(request, **form):
+    form.setdefault("prompt", "a lighthouse at dusk")
+    return asyncio.run(
+        images.image_generations(
+            request, images.CreateImageForm(**form), user=ADMIN
+        )
+    )
+
+
+# --- text helpers -----------------------------------------------------------
+
+
+def test_text_content_of_a_string_is_stripped():
+    assert images._get_text_content("  a red door \n") == "a red door"
+
+
+def test_text_content_of_a_list_joins_only_the_text_parts():
+    content = [
+        {"type": "text", "text": " a red door "},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        "stray string",
+        {"type": "text", "text": None},
+        {"type": "text", "text": "in the rain"},
+    ]
+    assert images._get_text_content(content) == "a red door in the rain"
+
+
+@pytest.mark.parametrize("content", [None, 7, {"type": "text", "text": "x"}])
+def test_text_content_of_anything_else_is_empty(content):
+    assert images._get_text_content(content) == ""
+
+
+def test_stored_image_prompt_takes_the_first_image_file_with_a_prompt():
+    files = [
+        "not a dict",
+        {"type": "file", "prompt": "a document, not an image"},
+        {"type": "image", "prompt": "   "},
+        {"type": "image", "prompt": 42},
+        {"type": "image", "prompt": "  a red door  "},
+        {"type": "image", "prompt": "a later image"},
+    ]
+    assert images._get_stored_image_prompt(files) == "a red door"
+
+
+@pytest.mark.parametrize("files", [None, "image", {"type": "image", "prompt": "x"}, []])
+def test_stored_image_prompt_is_none_without_a_usable_list(files):
+    assert images._get_stored_image_prompt(files) is None
+
+
+# --- which prompt a regeneration uses ----------------------------------------
+
+
+def chat_with(messages):
+    return SimpleNamespace(chat={"history": {"messages": messages}})
+
+
+@pytest.fixture
+def stored_chat(monkeypatch):
+    """Make chat "c1" of user "u1" hold the given messages; every other lookup misses."""
+    lookups = []
+
+    def install(messages):
+        def fake_lookup(chat_id, user_id):
+            lookups.append((chat_id, user_id))
+            if (chat_id, user_id) == ("c1", "u1"):
+                return chat_with(messages)
+            return None
+
+        monkeypatch.setattr(images.Chats, "get_chat_by_id_and_user_id", fake_lookup)
+        return lookups
+
+    return install
+
+
+def regeneration_form(**fields):
+    fields.setdefault("prompt", "what the browser sent")
+    return images.CreateImageForm(**fields)
+
+
+def test_regeneration_without_ids_does_not_look_anything_up(stored_chat):
+    lookups = stored_chat({})
+    assert images._resolve_regeneration_prompt(regeneration_form(), ADMIN) == (
+        None,
+        None,
+    )
+    assert images._resolve_regeneration_prompt(
+        regeneration_form(chat_id="c1"), ADMIN
+    ) == (None, None)
+    assert lookups == []
+
+
+def test_regeneration_for_a_chat_the_user_does_not_own_resolves_nothing(stored_chat):
+    lookups = stored_chat({"m1": {"content": "Alex opens the red door."}})
+    form = regeneration_form(chat_id="someone-elses", message_id="m1")
+    assert images._resolve_regeneration_prompt(form, ADMIN) == (None, None)
+    assert lookups == [("someone-elses", "u1")]
+
+
+def test_regeneration_prefers_the_prompt_stored_with_the_image(stored_chat):
+    stored_chat(
+        {
+            "m1": {
+                "content": "Alex opens the red door.",
+                "files": [{"type": "image", "prompt": "a red door, oil painting"}],
+            }
+        }
+    )
+    form = regeneration_form(chat_id="c1", message_id="m1")
+    assert images._resolve_regeneration_prompt(form, ADMIN) == (
+        "a red door, oil painting",
+        "message",
+    )
+
+
+def test_regeneration_falls_back_to_the_message_text(stored_chat):
+    stored_chat({"m1": {"content": " Sam waits by the harbour. ", "files": []}})
+    form = regeneration_form(chat_id="c1", message_id="m1")
+    assert images._resolve_regeneration_prompt(form, ADMIN) == (
+        "Sam waits by the harbour.",
+        "assistant",
+    )
+
+
+def test_regeneration_for_an_unknown_message_resolves_nothing(stored_chat):
+    stored_chat({"m1": {"content": "Sam waits by the harbour."}})
+    form = regeneration_form(chat_id="c1", message_id="gone")
+    assert images._resolve_regeneration_prompt(form, ADMIN) == (None, None)
+
+
+def test_generate_endpoint_sends_the_stored_prompt_not_the_browsers(
+    backend, stored_chat
+):
+    stored_chat(
+        {"m1": {"files": [{"type": "image", "prompt": "a red door, oil painting"}]}}
+    )
+    form = regeneration_form(chat_id="c1", message_id="m1", model="modelA.safetensors")
+
+    result = asyncio.run(images.generate_images(make_request(), form, user=ADMIN))
+
+    assert result == [{"url": "/api/v1/files/f1/content"}]
+    assert backend.posts[0]["json"]["prompt"] == "a red door, oil painting"
+
+
+def test_generate_endpoint_keeps_the_browsers_prompt_when_nothing_is_stored(
+    backend, stored_chat
+):
+    stored_chat({})
+    form = regeneration_form(model="modelA.safetensors")
+
+    asyncio.run(images.generate_images(make_request(), form, user=ADMIN))
+
+    assert backend.posts[0]["json"]["prompt"] == "what the browser sent"
+
+
+def test_generate_endpoint_refuses_when_image_generation_is_off(backend):
+    request = make_request(ENABLE_IMAGE_GENERATION=False)
+
+    with pytest.raises(images.HTTPException) as failure:
+        asyncio.run(images.generate_images(request, regeneration_form(), user=ADMIN))
+
+    assert failure.value.status_code == 403
+    assert backend.posts == []
+
+
+# --- the Automatic1111 / Forge request ---------------------------------------
+
+
+def test_a1111_request_for_a_picked_model(backend):
+    result = generate(make_request(), model="modelA.safetensors", n=2)
+
+    assert result == [{"url": "/api/v1/files/f1/content"}]
+    assert backend.gets == []
+    assert len(backend.posts) == 1
+
+    post = backend.posts[0]
+    assert post["url"] == "http://forge.test/sdapi/v1/txt2img"
+    assert post["headers"] == {"authorization": ""}
+    assert post["json"] == {
+        "prompt": "a lighthouse at dusk",
+        "batch_size": 2,
+        "width": 512,
+        "height": 768,
+        "steps": 20,
+        "override_settings": {"sd_model_checkpoint": "modelA.safetensors"},
+        "override_settings_restore_afterwards": True,
+    }
+
+
+def test_a1111_result_is_uploaded_with_the_request_and_backend_info(backend):
+    generate(make_request(), model="modelA.safetensors")
+
+    (upload,) = backend.uploads
+    assert upload.image_data == b"not-really-a-png"
+    assert upload.content_type == "image/png"
+    assert upload.metadata["prompt"] == "a lighthouse at dusk"
+    assert upload.metadata["info"] == "{}"
+
+
+def test_a1111_metadata_from_the_chat_reaches_the_upload(backend):
+    asyncio.run(
+        images.image_generations(
+            make_request(),
+            images.CreateImageForm(prompt="a lighthouse", model="modelA.safetensors"),
+            metadata={"chat_id": "c1", "message_id": "m1"},
+            user=ADMIN,
+        )
+    )
+
+    assert backend.uploads[0].metadata["chat_id"] == "c1"
+    assert backend.uploads[0].metadata["message_id"] == "m1"
+
+
+def test_a1111_returns_one_url_per_image(backend):
+    backend.post_response = FakeResponse(
+        body={"images": [PNG_B64, PNG_B64, PNG_B64], "info": "{}"}
+    )
+
+    result = generate(make_request(), model="modelA.safetensors", n=3)
+
+    assert result == [{"url": "/api/v1/files/f1/content"}] * 3
+    assert len(backend.uploads) == 3
+
+
+def test_a1111_negative_prompt_is_sent_only_when_given(backend):
+    generate(make_request(), model="modelA.safetensors")
+    generate(make_request(), model="modelA.safetensors", negative_prompt="blurry")
+
+    assert "negative_prompt" not in backend.posts[0]["json"]
+    assert backend.posts[1]["json"]["negative_prompt"] == "blurry"
+
+
+def test_a1111_steps_from_the_request_beat_the_configured_steps(backend):
+    generate(make_request(), model="modelA.safetensors", steps=8)
+
+    assert backend.posts[0]["json"]["steps"] == 8
+
+
+def test_a1111_sends_no_steps_when_none_are_configured_or_asked_for(backend):
+    generate(make_request(IMAGE_STEPS=None), model="modelA.safetensors")
+
+    assert "steps" not in backend.posts[0]["json"]
+
+
+def test_a1111_size_from_the_request_beats_the_configured_size(backend):
+    generate(make_request(), model="modelA.safetensors", size="640x480")
+
+    payload = backend.posts[0]["json"]
+    assert (payload["width"], payload["height"]) == (640, 480)
+
+
+def test_a1111_size_falls_back_to_512_square_when_none_is_configured(backend):
+    generate(make_request(IMAGE_SIZE=""), model="modelA.safetensors")
+
+    payload = backend.posts[0]["json"]
+    assert (payload["width"], payload["height"]) == (512, 512)
+
+
+def test_a1111_additional_parameters_are_merged_into_the_request(backend):
+    request = make_request(AUTOMATIC1111_PARAMS={"cfg_scale": 5, "steps": 30})
+
+    generate(request, model="modelA.safetensors")
+
+    payload = backend.posts[0]["json"]
+    assert payload["cfg_scale"] == 5
+    # The admin's parameters are applied last, so they win over the Steps setting.
+    assert payload["steps"] == 30
+    assert payload["override_settings"] == {"sd_model_checkpoint": "modelA.safetensors"}
+
+
+def test_a1111_basic_auth_header_is_built_from_the_configured_credentials(backend):
+    request = make_request(AUTOMATIC1111_API_AUTH="alex:example")
+
+    generate(request, model="modelA.safetensors")
+
+    expected = "Basic " + base64.b64encode(b"alex:example").decode()
+    assert backend.posts[0]["headers"] == {"authorization": expected}
+
+
+def test_an_empty_engine_setting_means_automatic1111(backend):
+    generate(make_request(IMAGE_GENERATION_ENGINE=""), model="modelA.safetensors")
+
+    assert backend.posts[0]["url"] == "http://forge.test/sdapi/v1/txt2img"
+
+
+# --- decoding what a backend returned ----------------------------------------
+
+
+def test_image_data_from_bare_base64_is_a_png():
+    assert images.get_image_data(PNG_B64) == (b"not-really-a-png", "image/png")
+
+
+def test_image_data_from_a_data_url_keeps_its_mime_type():
+    data_url = "data:image/webp;base64," + PNG_B64
+    assert images.get_image_data(data_url) == (b"not-really-a-png", "image/webp")
+
+
+def test_image_data_from_a_url_is_fetched(monkeypatch):
+    response = FakeResponse(headers={"content-type": "image/jpeg"})
+    response.content = b"jpeg-bytes"
+    monkeypatch.setattr(images.requests, "get", lambda *a, **k: response)
+
+    assert images.get_image_data("http://images.test/a.jpg") == (
+        b"jpeg-bytes",
+        "image/jpeg",
+    )
