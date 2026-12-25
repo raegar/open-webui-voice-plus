@@ -660,7 +660,8 @@ ${VISION_RULES}`
 
 		busyId = character.id;
 		try {
-			const uploaded = await uploadFile(localStorage.token, file);
+			// Reference media is only handed to ComfyUI, so it is not sent through file processing.
+			const uploaded = await uploadFile(localStorage.token, file, null, false);
 			if (!uploaded?.id) throw new Error('Upload failed');
 			const updated = await updateVideoCharacter(localStorage.token, character.id, {
 				image_file_ids: [...character.image_file_ids, uploaded.id]
@@ -700,7 +701,8 @@ ${VISION_RULES}`
 
 		busyId = character.id;
 		try {
-			const uploaded = await uploadFile(localStorage.token, file);
+			// Reference media is only handed to ComfyUI, so it is not transcribed or indexed.
+			const uploaded = await uploadFile(localStorage.token, file, null, false);
 			if (!uploaded?.id) throw new Error('Upload failed');
 			const updated = await updateVideoCharacter(localStorage.token, character.id, {
 				voice_file_id: uploaded.id
