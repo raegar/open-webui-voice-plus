@@ -95,6 +95,7 @@
 	import { DropdownMenu } from 'bits-ui';
 	import { flyAndScale } from '$lib/utils/transitions';
 	import { unlockAudioElement } from '$lib/utils/audio';
+	import { MEMORY_FILTER_ID, isRecordingMemory } from '$lib/utils/memoryFilter';
 
 	import CommandSuggestionList from './MessageInput/CommandSuggestionList.svelte';
 	import Knobs from '../icons/Knobs.svelte';
@@ -1768,6 +1769,20 @@
 														<XMark className="size-4" strokeWidth="1.75" />
 													</div>
 												</button>
+											</Tooltip>
+										{/if}
+
+										{#if isRecordingMemory(selectedFilterIds) && !toggleFilters.some((f) => f.id === MEMORY_FILTER_ID)}
+											<!-- Shows that Memory is on for this chat, so it can be seen without
+											     opening the Integrations menu, where it is switched. -->
+											<Tooltip content={$i18n.t('Memory is recording this chat')} placement="top">
+												<div
+													role="status"
+													class="p-[7px] flex gap-1.5 items-center text-sm rounded-full max-w-full overflow-hidden text-sky-500 dark:text-sky-300 bg-sky-50 dark:bg-sky-400/10 border border-sky-200/40 dark:border-sky-500/20"
+												>
+													<Sparkles className="size-4" strokeWidth="1.75" />
+													<span class="sr-only">{$i18n.t('Memory is recording this chat')}</span>
+												</div>
 											</Tooltip>
 										{/if}
 

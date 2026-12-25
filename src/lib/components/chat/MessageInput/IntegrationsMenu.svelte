@@ -16,6 +16,7 @@
 
 	import { getOAuthClientAuthorizationUrl } from '$lib/apis/configs';
 	import { getTools } from '$lib/apis/tools';
+	import { isRecordingMemory, setMemoryRecording } from '$lib/utils/memoryFilter';
 
 	import Knobs from '$lib/components/icons/Knobs.svelte';
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
@@ -233,13 +234,12 @@
 					>
 						<button
 							class="flex w-full justify-between gap-2 items-center px-3 py-1.5 text-sm cursor-pointer rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800/50"
+							aria-pressed={isRecordingMemory(selectedFilterIds)}
 							on:click={() => {
-								const id = 'persistent_memory_filter';
-								if (selectedFilterIds.includes(id)) {
-									selectedFilterIds = selectedFilterIds.filter((f) => f !== id);
-								} else {
-									selectedFilterIds = [...selectedFilterIds, id];
-								}
+								selectedFilterIds = setMemoryRecording(
+									selectedFilterIds,
+									!isRecordingMemory(selectedFilterIds)
+								);
 							}}
 						>
 							<div class="flex-1 truncate">
@@ -252,7 +252,7 @@
 							</div>
 							<div class=" shrink-0">
 								<Switch
-									state={selectedFilterIds.includes('persistent_memory_filter')}
+									state={isRecordingMemory(selectedFilterIds)}
 									on:change={async () => {
 										await tick();
 									}}
@@ -360,6 +360,7 @@
 						<Tooltip content={$i18n.t('Generate a video')} placement="top-start">
 							<button
 								class="flex w-full justify-between gap-2 items-center px-3 py-1.5 text-sm cursor-pointer rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800/50"
+								aria-pressed={videoGenerationEnabled}
 								on:click={() => {
 									videoGenerationEnabled = !videoGenerationEnabled;
 									if (videoGenerationEnabled) imageGenerationEnabled = false;
