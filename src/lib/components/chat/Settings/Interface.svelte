@@ -6,6 +6,7 @@
 	import { updateUserInfo } from '$lib/apis/users';
 	import { getUserPosition } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
+	import { loadPrivateChatIds } from '$lib/utils/privacy';
 
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
@@ -466,7 +467,9 @@
 							ariaLabelledbyId="hide-private-label"
 							tooltip={true}
 							bind:state={hidePrivate}
-							on:change={() => {
+							on:change={async () => {
+								// Turning work mode on: first catch up with chats marked private elsewhere.
+								if (hidePrivate) await loadPrivateChatIds().catch(() => {});
 								saveSettings({ hidePrivate });
 							}}
 						/>

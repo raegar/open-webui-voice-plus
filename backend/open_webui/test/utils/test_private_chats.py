@@ -87,6 +87,21 @@ def test_marks_belong_to_one_user():
 # --- the endpoints -----------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def announced(monkeypatch):
+    """Record what the endpoint tells the user's other pages instead of using the socket."""
+    events: list[tuple[dict, bool, dict]] = []
+
+    def get_event_emitter(request_info, update_db=True):
+        async def emit(event):
+            events.append((request_info, update_db, event))
+
+        return emit
+
+    monkeypatch.setattr(privacy, "get_event_emitter", get_event_emitter)
+    return events
+
+
 @pytest.fixture
 def owned_chats(monkeypatch):
     """Stand in for the chat table: the router only asks whether the caller owns the chat."""
@@ -153,3 +168,90 @@ async def test_a_chat_that_does_not_exist_is_refused(user, owned_chats):
 
     assert raised.value.status_code == 404
     assert await privacy.list_private_chats(user) == []
+
+
+@pytest.mark.anyio
+async def test_a_change_is_announced_to_the_users_other_pages(
+    user, owned_chats, announced
+):
+    chat_id = new_id("chat")
+    owned_chats.add((chat_id, user.id))
+
+    await privacy.set_chat_private(chat_id, privacy.PrivateChatForm(private=True), user)
+    await privacy.set_chat_private(chat_id, privacy.PrivateChatForm(private=False), user)
+
+    target = {"user_id": user.id, "chat_id": chat_id, "message_id": None}
+    assert announced == [
+        # update_db is False: this event must never be written into a chat.
+        (target, False, {"type": "chat:private", "data": {"private": True}}),
+        (target, False, {"type": "chat:private", "data": {"private": False}}),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_refused_change_is_not_announced(user, owned_chats, announced):
+    with pytest.raises(HTTPException):
+        await privacy.set_chat_private(
+            new_id("chat"), privacy.PrivateChatForm(private=True), user
+        )
+
+    assert announced == []
+
+
+@pytest.mark.anyio
+async def test_the_mark_is_kept_when_the_announcement_fails(
+    user, owned_chats, monkeypatch
+):
+    chat_id = new_id("chat")
+    owned_chats.add((chat_id, user.id))
+
+    def broken_emitter(request_info, update_db=True):
+        async def emit(event):
+            raise RuntimeError("socket is down")
+
+        return emit
+
+    monkeypatch.setattr(privacy, "get_event_emitter", broken_emitter)
+
+    result = await privacy.set_chat_private(
+        chat_id, privacy.PrivateChatForm(private=True), user
+    )
+
+    assert result == {"private": True}
+    assert await privacy.list_private_chats(user) == [chat_id]
+
+
+@pytest.mark.anyio
+async def test_the_real_emitter_sends_the_change_to_the_users_own_room(
+    user, owned_chats, monkeypatch
+):
+    """The image's own emitter, with only the socket send replaced.
+
+    The event names no message, which no other caller does; this shows the
+    emitter accepts that and addresses the user's pages only.
+    """
+    from open_webui.socket import main as socket_main
+
+    sent = []
+
+    async def fake_emit(name, payload, room=None, **kwargs):
+        sent.append((name, payload, room))
+
+    monkeypatch.setattr(privacy, "get_event_emitter", socket_main.get_event_emitter)
+    monkeypatch.setattr(socket_main.sio, "emit", fake_emit)
+    chat_id = new_id("chat")
+    owned_chats.add((chat_id, user.id))
+
+    await privacy.set_chat_private(chat_id, privacy.PrivateChatForm(private=True), user)
+
+    assert sent == [
+        (
+            "events",
+            {
+                "chat_id": chat_id,
+                "message_id": None,
+                "data": {"type": "chat:private", "data": {"private": True}},
+            },
+            f"user:{user.id}",
+        )
+    ]

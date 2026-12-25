@@ -17,3 +17,19 @@ export const shouldAnnounce = (
 	hidden: Set<string>,
 	done: boolean
 ): boolean => !!done && !(chatId != null && hidden.has(chatId));
+
+/** The private-chat ids after one chat is marked or unmarked. Returns a new set. */
+export const applyPrivateChange = (
+	ids: Set<string>,
+	chatId: string,
+	isPrivate: boolean
+): Set<string> => {
+	const next = new Set(ids);
+	if (isPrivate) next.add(chatId);
+	else next.delete(chatId);
+	return next;
+};
+
+/** Is a refresh of the private-chat ids due? At most one per interval. */
+export const refreshDue = (lastLoadedAt: number, now: number, intervalMs = 30000): boolean =>
+	now - lastLoadedAt >= intervalMs;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { shouldAnnounce, withoutHidden } from './workMode';
+import { applyPrivateChange, refreshDue, shouldAnnounce, withoutHidden } from './workMode';
 
 const chat = (id: string) => ({ id, title: `Chat ${id}` });
 
@@ -57,5 +57,43 @@ describe('shouldAnnounce', () => {
 	it('announces an event that names no chat', () => {
 		expect(shouldAnnounce(null, hidden, true)).toBe(true);
 		expect(shouldAnnounce(undefined, hidden, true)).toBe(true);
+	});
+});
+
+describe('applyPrivateChange', () => {
+	it('adds a chat that was marked private', () => {
+		expect([...applyPrivateChange(new Set(['a']), 'b', true)]).toEqual(['a', 'b']);
+	});
+
+	it('removes a chat that was unmarked', () => {
+		expect([...applyPrivateChange(new Set(['a', 'b']), 'a', false)]).toEqual(['b']);
+	});
+
+	it('returns a new set and leaves the one it was given alone', () => {
+		const ids = new Set(['a']);
+		const next = applyPrivateChange(ids, 'b', true);
+		expect(next).not.toBe(ids);
+		expect([...ids]).toEqual(['a']);
+	});
+
+	it('is safe to apply twice, as when the page and the server both report a change', () => {
+		const once = applyPrivateChange(new Set<string>(), 'a', true);
+		expect([...applyPrivateChange(once, 'a', true)]).toEqual(['a']);
+		expect([...applyPrivateChange(new Set<string>(), 'a', false)]).toEqual([]);
+	});
+});
+
+describe('refreshDue', () => {
+	it('is due on a page that has never loaded the ids', () => {
+		expect(refreshDue(0, 1_700_000_000_000)).toBe(true);
+	});
+
+	it('is not due again within the interval', () => {
+		expect(refreshDue(1000, 1000)).toBe(false);
+		expect(refreshDue(1000, 30_999)).toBe(false);
+	});
+
+	it('is due once the interval has passed', () => {
+		expect(refreshDue(1000, 31_000)).toBe(true);
 	});
 });

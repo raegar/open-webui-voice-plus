@@ -59,6 +59,7 @@
 	import { bestMatchingLanguage, displayFileHandler } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
 	import { shouldAnnounce } from '$lib/utils/workMode';
+	import { notePrivateChange, refreshPrivateChatIds } from '$lib/utils/privacy';
 
 	import NotificationToast from '$lib/components/NotificationToast.svelte';
 	import AppSidebar from '$lib/components/app/AppSidebar.svelte';
@@ -167,6 +168,10 @@
 			if (localStorage.getItem('token')) {
 				// Emit user-join event with auth token
 				_socket.emit('user-join', { auth: { token: localStorage.token } });
+
+				// A reconnect: chats marked private elsewhere while this page was offline were
+				// not announced to it. (On the first connect the app layout loads them.)
+				if ($user) refreshPrivateChatIds();
 			} else {
 				console.warn('No token found in localStorage, user-join event not emitted');
 			}
@@ -437,6 +442,12 @@
 		await tick();
 		const type = event?.data?.type ?? null;
 		const data = event?.data?.data ?? null;
+
+		if (type === 'chat:private') {
+			// Another page marked or unmarked this chat as private. Nothing to show.
+			notePrivateChange(event.chat_id, !!data?.private);
+			return;
+		}
 
 		if (type === 'chat:message:incoming') {
 			// The message may have started a chat the sidebar does not list yet. Not awaited,
@@ -802,6 +813,9 @@
 
 				// Check token expiry when the tab becomes active
 				checkTokenExpiry();
+
+				// A page that was asleep may have missed chats being marked private elsewhere.
+				if ($user) refreshPrivateChatIds();
 			}
 		};
 
