@@ -8,6 +8,7 @@
 	import { generateEmoji } from '$lib/apis';
 	import { synthesizeOpenAISpeech, transcribeAudio } from '$lib/apis/audio';
 	import { unlockAudioElement, markAudioElementLocked } from '$lib/utils/audio';
+	import { hallucinationReason } from '$lib/utils/whisperHallucination';
 
 	import { toast } from 'svelte-sonner';
 
@@ -162,86 +163,6 @@
 	// ── Audio / recording (structure preserved, threshold logic replaced) ───
 	const MIN_DECIBELS = -55;
 
-	// ── Whisper hallucination filter ───────────────────────────────────────
-	// Whisper commonly hallucinates these when given noise-only audio.
-	// Matched case-insensitively against the trimmed transcript.
-	const HALLUCINATION_PATTERNS = [
-		/^(\s*(thank(s| you\.?|you\.?)|thanks\.?|bye\.?|goodbye\.?|you\.?)\s*[.!]?\s*)+$/i,
-		/^[\d.,\s]*(kg|g|lb|oz|km|m|cm|mm|ml|l|%)+[\d.,\s]*/i,  // weight/measurement spam
-		/^(\s*[\u4e00-\u9fff]{1,4}\s*)+$/,                       // CJK filler (short repeated chars)
-		/^(\W|\s)+$/,                                              // punctuation / whitespace only
-		/\b\d{1,2}\s*[ap]m\b/i,                                   // any timestamp token (4PM, 12am etc)
-		/\d+\s*[°º]\s*[cCfF]/,                                    // temperature values (2.5°C, 4.5°F)
-		/\d+\s*[°º]/,                                               // degree symbols with numbers
-		/[\u0400-\u04ff]/,                                          // Cyrillic characters
-		/^[\w\s]*\d+([.,]\d+)?\s*[a-z]{1,3}(\s+[\d.,]+\s*[a-z°]{0,3}){2,}/i,  // repeated measurement pattern
-		/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/,            // any CJK/Japanese characters
-	];
-
-	// Returns true if the text looks like a Whisper hallucination
-	const isHallucination = (text: string): boolean => {
-		const t = text.trim();
-		if (t.length === 0) return true;
-		// Repeated token detection — if splitting on spaces gives ≥3 tokens
-		// and >60% are identical, it's almost certainly a hallucination
-		const tokens = t.toLowerCase().split(/\s+/);
-		if (tokens.length >= 3) {
-			const freq = new Map<string, number>();
-			for (const tok of tokens) freq.set(tok, (freq.get(tok) ?? 0) + 1);
-			const maxFreq = Math.max(...freq.values());
-			if (maxFreq / tokens.length > 0.4) {
-				console.log('%c%s', 'color:orange;font-size:14px;', `🚫 Hallucination (repeated token "${[...freq.entries()].find(([,v])=>v===maxFreq)?.[0]}"): "${t}"`);
-				return true;
-			}
-		}
-		// Timestamp-density: >35% of tokens look like times => keyboard/noise hallucination
-		if (tokens.length >= 2) {
-			const timeTokens = tokens.filter(tok => /^\d{1,2}[ap]m$/.test(tok));
-			if (timeTokens.length / tokens.length > 0.35) {
-				console.log('%c%s', 'color:orange;font-size:14px;', '🚫 Hallucination (timestamp spam): ' + t);
-				return true;
-			}
-		}
-
-		// Short filler word repetition — catches 'and and and and', 'the the the'
-		const fillerWords = ['and','the','or','but','so','to','of','a','an','it','is','in','on','at'];
-		const fillerTokens = tokens.filter(tok => fillerWords.includes(tok));
-		if (tokens.length >= 3 && fillerTokens.length / tokens.length > 0.5) {
-			console.log('%c%s', 'color:orange;font-size:14px;', '🚫 Hallucination (filler spam): ' + t);
-			return true;
-		}
-
-		// Digit-stream check — mostly single digits/short numbers with few real words
-		// catches '2 2 3 4 4 5 5 5 10 5 5' style noise hallucinations
-		const digitTokens = tokens.filter(tok => /^\d+([.,]\d+)?$/.test(tok));
-		if (tokens.length >= 4 && digitTokens.length / tokens.length > 0.5) {
-			console.log('%c%s', 'color:orange;font-size:14px;', '🚫 Hallucination (digit stream): ' + t);
-			return true;
-		}
-
-		// Mixed digit+gibberish check — catches '1 holi 2 holivi 1 loss 1 holi 2 hol Stacy'
-		// Signals: multiple digit tokens AND average word length is very short (garbled fragments)
-		if (tokens.length >= 4 && digitTokens.length >= 2) {
-			const wordTokens = tokens.filter(tok => /^[a-z]+$/i.test(tok));
-			const avgWordLen = wordTokens.length
-				? wordTokens.reduce((sum, tok) => sum + tok.length, 0) / wordTokens.length
-				: 0;
-			// Short avg word length + multiple numbers = noise hallucination
-			if (avgWordLen > 0 && avgWordLen < 5 && digitTokens.length / tokens.length > 0.25) {
-				console.log('%c%s', 'color:orange;font-size:14px;', '🚫 Hallucination (digit+gibberish, avg word len ' + avgWordLen.toFixed(1) + '): ' + t);
-				return true;
-			}
-		}
-
-		for (const pattern of HALLUCINATION_PATTERNS) {
-			if (pattern.test(t)) {
-				console.log('%c%s', 'color:orange;font-size:14px;', `🚫 Hallucination (pattern match): "${t}"`);
-				return true;
-			}
-		}
-		return false;
-	};
-
 	const transcribeHandler = async (audioBlob, mimeType = 'audio/webm') => {
 		await tick();
 		const ext = mimeType.split('/')[1]?.split(';')[0] || 'webm';
@@ -251,10 +172,10 @@
 			return null;
 		});
 		if (res) {
-			console.log('[transcribe] full response:', JSON.stringify(res));
-			if (res.text !== '' && !isHallucination(res.text)) {
-				const _responses = await submitPrompt(res.text, { _raw: true });
-				console.log(_responses);
+			// Whisper turns noise into stock phrases and number runs; those are not sent.
+			const reason = res.text === '' ? 'empty' : hallucinationReason(res.text);
+			if (reason === null) {
+				await submitPrompt(res.text, { _raw: true });
 			}
 		}
 	};
@@ -784,7 +705,7 @@
 	 style="background:#000;position:relative;"
 	 on:touchend={() => unlockAudioElement(document.getElementById('audioElement') as HTMLAudioElement)}
 	 on:click={() => unlockAudioElement(document.getElementById('audioElement') as HTMLAudioElement)}>
-	<div style="position:absolute;top:8px;right:12px;font-size:9px;letter-spacing:0.05em;color:rgba(255,255,255,0.12);z-index:10;pointer-events:none;">v1.3.0</div>
+	<div style="position:absolute;top:8px;right:12px;font-size:9px;letter-spacing:0.05em;color:rgba(255,255,255,0.12);z-index:10;pointer-events:none;">v1.3.1</div>
 
 	<!-- ── Status top ─────────────────────────────────────────────────────── -->
 	<div class="flex flex-col items-center pt-14 pb-0 gap-1.5">
