@@ -13,6 +13,7 @@ double-applying the GM's plans. See docs/game-master-design.md.
 
 import json
 import logging
+import math
 import time
 from typing import Any, Optional
 from uuid import uuid4
@@ -109,9 +110,20 @@ class GMJournalModel(BaseModel):
     created_at: int
 
 
+def _finite(number: str) -> Optional[float]:
+    value = float(number)
+    return value if math.isfinite(value) else None
+
+
 def _loads(value: str, fallback: Any) -> Any:
     try:
-        parsed = json.loads(value) if value else fallback
+        # A plan stored with Infinity or NaN in it (Python writes and reads them, JSON
+        # has neither) would fail every response that carries it. They read as null.
+        parsed = (
+            json.loads(value, parse_float=_finite, parse_constant=lambda _: None)
+            if value
+            else fallback
+        )
     except (TypeError, ValueError):
         return fallback
     return parsed if isinstance(parsed, type(fallback)) else fallback

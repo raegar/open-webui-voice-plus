@@ -495,6 +495,20 @@ def test_a_broken_change_log_does_not_cost_the_plan(env, monkeypatch):
     assert entry is not None and entry.note == "Sam: hold firm." and entry.patch["changes"] == []
 
 
+def test_a_plan_with_numbers_that_are_not_json_is_stored_as_strict_json(env):
+    # Python's reader accepts these; a browser reading the stored entry would not.
+    content = (
+        '<gm_plan>{"note": "Sam: hold firm.", "update": {"clocks": [{"id": "c1", '
+        '"label": "patience", "filled": Infinity, "weight": NaN}]}}</gm_plan>'
+    )
+    env.replies.append(prose_reply(content))
+    entry = run_pass(env, "a1")
+    assert entry.state["clocks"] == [
+        {"id": "c1", "label": "patience", "filled": 0, "weight": None, "size": 6}
+    ]
+    json.dumps([entry.state, entry.patch, entry.observations], allow_nan=False)
+
+
 def test_observations_sent_as_one_string_are_one_observation(env):
     env.replies += [plan_reply(observations="cave: Sam agreed"), plan_reply(observations=["a", None, 5, " b "])]
     assert run_pass(env, "a1").observations == ["cave: Sam agreed"]

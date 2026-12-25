@@ -820,6 +820,23 @@ def test_infinity_in_a_clock_or_the_tension_is_ignored_not_fatal():
     assert plan_needs_repair(None, {**plan, "note": "x"}) is False
 
 
+def test_numbers_that_are_not_json_are_read_as_missing():
+    raw = (
+        '<gm_plan>{"note": "x", "update": {"clocks": [{"id": "c1", "label": "patience", '
+        '"filled": Infinity, "size": NaN}], "tension": {"current": 1e999, "target": -Infinity}, '
+        '"npcs": [{"id": "n1", "name": "Marek", "height": 1.85, "age": 1e400}]}}</gm_plan>'
+    )
+    _, plan = parse_gm_reply(raw)
+    assert plan["update"]["clocks"][0] == {"id": "c1", "label": "patience", "filled": None, "size": None}
+    assert plan["update"]["tension"] == {"current": None, "target": None}
+    assert plan["update"]["npcs"][0] == {"id": "n1", "name": "Marek", "height": 1.85, "age": None}
+    state = apply_plan(None, plan)
+    assert (state["clocks"][0]["filled"], state["clocks"][0]["size"]) == (0, 6)
+    assert "tension" not in state
+    # What gets stored and sent to the browser must be strict JSON.
+    json.dumps([plan, state], allow_nan=False)
+
+
 @pytest.mark.parametrize(
     "sent, expected",
     [

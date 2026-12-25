@@ -5,6 +5,7 @@ uses a user and chat id of its own, so none can see another's rows. The restart
 tidy-up changes rows whoever owns them, so it is tested on an engine of its own.
 """
 
+import json
 import time
 from uuid import uuid4
 
@@ -160,6 +161,22 @@ def test_rows_with_missing_or_damaged_json_still_load(user_id, chat_id):
     odd = GameMaster.get_entry(user_id, f"odd-{chat_id}")
     assert (odd.observations, odd.patch, odd.state) == ([], {}, {})
     assert [e.id for e in GameMaster.get_journal(user_id, chat_id)] == [odd.id, old.id]
+
+
+def test_a_stored_plan_holding_infinity_or_nan_is_read_as_strict_json(user_id, chat_id):
+    # Python wrote these without complaint; the browser cannot read them back.
+    with get_db() as db:
+        db.add(GMJournal(id=f"nan-{chat_id}", chat_id=chat_id, user_id=user_id, message_id="a1",
+                         kind="turn", created_at=5,
+                         state='{"clocks": [{"id": "c1", "filled": NaN, "size": 6, "odds": 0.5}]}',
+                         patch='{"update": {"tension": {"current": Infinity, "target": -Infinity}}}',
+                         observations='["fine", 1e999]'))
+        db.commit()
+    entry = GameMaster.get_entry(user_id, f"nan-{chat_id}")
+    assert entry.state == {"clocks": [{"id": "c1", "filled": None, "size": 6, "odds": 0.5}]}
+    assert entry.patch == {"update": {"tension": {"current": None, "target": None}}}
+    assert entry.observations == ["fine", None]
+    json.dumps(entry.model_dump(), allow_nan=False)
 
 
 def test_the_journal_is_read_newest_first_up_to_a_limit(user_id, chat_id):

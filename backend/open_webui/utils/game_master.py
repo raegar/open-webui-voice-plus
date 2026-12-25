@@ -16,6 +16,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import re
 import time
 from html import escape
@@ -630,6 +631,11 @@ def _json_candidates(raw: str) -> list[str]:
     return candidates
 
 
+def _finite(number: str) -> Optional[float]:
+    value = float(number)
+    return value if math.isfinite(value) else None
+
+
 def _loads_lenient(text: str) -> Optional[dict]:
     text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text.strip())
     start, end = text.find("{"), text.rfind("}")
@@ -638,7 +644,9 @@ def _loads_lenient(text: str) -> Optional[dict]:
     text = text[start : end + 1]
     for attempt in (text, re.sub(r",\s*([}\]])", r"\1", text)):
         try:
-            parsed = json.loads(attempt)
+            # Python reads Infinity, NaN and 1e999, but they are not JSON: stored in a
+            # plan they would make every later read of it by the browser fail. Null.
+            parsed = json.loads(attempt, parse_float=_finite, parse_constant=lambda _: None)
         except ValueError:
             continue
         if isinstance(parsed, dict):
