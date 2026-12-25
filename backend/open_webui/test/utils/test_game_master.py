@@ -353,6 +353,10 @@ def test_talk_answers_lose_stray_markup():
     raw = "<think>hm</think><gm_reply>Not yet: the betrayal needs room.</gm_reply><gm_plan>{}</gm_plan>"
     assert clean_talk_reply(raw) == "Not yet: the betrayal needs room."
     assert clean_talk_reply("Plain answer.") == "Plain answer."
+    # An answer cut off while the model was still thinking is no answer at all.
+    assert clean_talk_reply("<think>unfinished") == ""
+    assert clean_talk_reply("<think>a</think>Hello. <THINK>cut off") == "Hello."
+    assert clean_talk_reply(None) == ""
 
 
 def test_pass_kind_survives_attached_characters():

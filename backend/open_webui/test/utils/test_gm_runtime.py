@@ -614,11 +614,17 @@ def test_a_portrait_is_drawn_from_the_template_when_the_writer_fails(env, monkey
 
     template = build_portrait_prompt(NPC["look"])
     monkeypatch.setattr(gm, "PORTRAIT_PROMPT_TIMEOUT_SECONDS", 0.05)
-    env.replies += [hang, RuntimeError("boom"), prose_reply("I can't help with that.")]
-    assert [write_prompt(env) for _ in range(3)] == [template] * 3
+    env.replies += [
+        hang,
+        RuntimeError("boom"),
+        prose_reply("I can't help with that."),
+        # Cut off while still thinking, at more than the length of a real prompt.
+        prose_reply("<think>" + "The subject should be lit from the left. " * 5),
+    ]
+    assert [write_prompt(env) for _ in range(4)] == [template] * 4
     # No model to ask: the template, and no call.
     env.request.app.state.MODELS.clear()
-    assert write_prompt(env) == template and len(env.calls) == 3
+    assert write_prompt(env) == template and len(env.calls) == 4
 
 
 # --- a renamed NPC keeps their portrait ---------------------------------------------
@@ -781,6 +787,14 @@ def test_an_empty_table_talk_answer_is_an_error_and_updates_no_plan(env, monkeyp
     (failed,) = env.table.entries
     assert failed.error == "The GM gave an empty answer." and failed.user_message == "hello?"
     assert failed.state is None and gm.is_running("chat") is False
+
+
+def test_a_table_talk_answer_cut_off_mid_thought_is_not_shown_as_the_answer(env, monkeypatch):
+    env.replies.append(prose_reply("<think>The player wants less violence, so I should"))
+    entry, scheduled = run_talk(env, "a1", "tone it down", monkeypatch)
+    assert entry is None and scheduled == []
+    assert env.table.entries[-1].error == "The GM gave an empty answer."
+    assert env.table.entries[-1].gm_reply == ""
 
 
 def test_a_provider_failure_at_the_table_is_journalled_and_frees_the_chat(env, monkeypatch):

@@ -1213,6 +1213,8 @@ def build_talk_messages(
 def clean_talk_reply(raw: str) -> str:
     """The GM's answer with any thinking or stray planning markup removed."""
     text = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S | re.I)
+    # Cut off while still thinking: what follows the open tag is not an answer.
+    text = re.sub(r"<think>.*\Z", "", text, flags=re.S | re.I)
     text = re.sub(r"<(gm_plan|gm_reasoning)>.*?(</\1>|$)", "", text, flags=re.S | re.I)
     text = re.sub(r"</?gm_reply>", "", text, flags=re.I)
     return text.strip()
@@ -2084,6 +2086,10 @@ async def write_portrait_prompt(
             task="game_master_portrait",
             timeout=PORTRAIT_PROMPT_TIMEOUT_SECONDS,
         )
+        if re.search(r"<think>", content, flags=re.I):
+            # Finished thinking was removed above; this was cut off part way through
+            # it, and unfinished thinking is not a prompt.
+            return fallback
         prompt = clean_portrait_prompt(content)
         # A refusal or a stub is no better than the template.
         return prompt if len(prompt) >= 80 else fallback
