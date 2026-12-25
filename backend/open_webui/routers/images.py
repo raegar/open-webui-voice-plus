@@ -658,7 +658,7 @@ async def generate_images(
     regeneration_prompt, prompt_source = _resolve_regeneration_prompt(form_data, user)
     if regeneration_prompt:
         form_data.prompt = regeneration_prompt
-        log.info(
+        log.debug(
             "Resolved image regeneration prompt from %s (%d words)",
             prompt_source,
             len(regeneration_prompt.split()),
@@ -694,7 +694,7 @@ async def image_generations(
     # In a thread: for Automatic1111 with no model picked this asks the backend
     # which checkpoint is loaded, and the Forge proxy holds that until Forge is up.
     model = form_data.model or await asyncio.to_thread(get_image_model, request)
-    log.info(
+    log.debug(
         "Generating image with model %s (request=%s)",
         model,
         form_data.model,

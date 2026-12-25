@@ -10,6 +10,7 @@ installed in the runtime image.
 
 import asyncio
 import base64
+import logging
 import threading
 from types import SimpleNamespace
 
@@ -1076,3 +1077,22 @@ def test_upload_does_not_link_without_both_ids(storage):
     )
 
     assert storage.links == []
+
+
+# --- what a generation writes to the container log ------------------------------
+
+
+def test_a_successful_generation_logs_nothing_at_the_default_level(
+    backend, stored_chat, caplog
+):
+    stored_chat(
+        {"m1": {"files": [{"type": "image", "prompt": "a red door, oil painting"}]}}
+    )
+    form = regeneration_form(chat_id="c1", message_id="m1", model="modelA.safetensors")
+
+    with caplog.at_level(logging.DEBUG, logger=images.log.name):
+        asyncio.run(images.generate_images(make_request(), form, user=ADMIN))
+
+    ours = [record for record in caplog.records if record.name == images.log.name]
+    assert ours, "the debug lines are still there for whoever turns them on"
+    assert [record for record in ours if record.levelno >= logging.INFO] == []
