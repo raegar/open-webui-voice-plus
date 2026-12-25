@@ -9,6 +9,7 @@
 	import { synthesizeOpenAISpeech, transcribeAudio } from '$lib/apis/audio';
 	import { unlockAudioElement, markAudioElementLocked } from '$lib/utils/audio';
 	import { hallucinationReason } from '$lib/utils/whisperHallucination';
+	import { nextSpeechStep } from '$lib/utils/speechQueue';
 
 	import { toast } from 'svelte-sonner';
 
@@ -584,9 +585,13 @@
 	let audioAbortController = new AbortController();
 	const audioCache = new Map();
 	const emojiCache = new Map();
+	// Sentences whose audio could not be made, so playback skips them instead of
+	// waiting for them. A sentence leaves the set when it is tried again.
+	const failedAudio = new Set();
 
 	const fetchAudio = async (content) => {
 		if (!audioCache.has(content)) {
+			failedAudio.delete(content);
 			try {
 				if ($settings?.showEmojiInCall ?? false) {
 					const e = await generateEmoji(localStorage.token, modelId, content, chatId);
@@ -602,6 +607,7 @@
 					audioCache.set(content, true);
 				}
 			} catch (error) { console.error('Error synthesizing speech:', error); }
+			if (!audioCache.has(content)) { failedAudio.add(content); }
 		}
 		return audioCache.get(content);
 	};
@@ -609,26 +615,39 @@
 	let messages = {};
 
 	const monitorAndPlayAudio = async (id, signal) => {
+		let failureReported = false;
 		while (!signal.aborted) {
-			if (messages[id] && messages[id].length > 0) {
-				const content = messages[id].shift();
-				if (audioCache.has(content)) {
-					if (($settings?.showEmojiInCall ?? false) && emojiCache.has(content)) { emoji = emojiCache.get(content); } else { emoji = null; }
-					if ($config.audio.tts.engine !== '') {
-						try {
-							console.log('%c%s', 'color: red; font-size: 20px;', `Playing audio for content: ${content}`);
-							await playAudio(audioCache.get(content));
-							await new Promise((r) => setTimeout(r, 200));
-						} catch (error) { console.error('Error playing audio:', error); }
-					} else {
-						await speakSpeechSynthesisHandler(content);
-					}
+			const queue = messages[id] ?? [];
+			const hasSentence = queue.length > 0;
+			const step = nextSpeechStep({
+				hasSentence,
+				ready: hasSentence && audioCache.has(queue[0]),
+				failed: hasSentence && failedAudio.has(queue[0]),
+				finished: !!finishedMessages[id]
+			});
+			if (step === 'play') {
+				const content = queue.shift();
+				if (($settings?.showEmojiInCall ?? false) && emojiCache.has(content)) { emoji = emojiCache.get(content); } else { emoji = null; }
+				if ($config.audio.tts.engine !== '') {
+					try {
+						console.log('%c%s', 'color: red; font-size: 20px;', `Playing audio for content: ${content}`);
+						await playAudio(audioCache.get(content));
+						await new Promise((r) => setTimeout(r, 200));
+					} catch (error) { console.error('Error playing audio:', error); }
 				} else {
-					messages[id].unshift(content);
-					console.log(`Audio for "${content}" not yet available in the cache, re-queued...`);
-					await new Promise((r) => setTimeout(r, 200));
+					await speakSpeechSynthesisHandler(content);
 				}
-			} else if (finishedMessages[id] && messages[id] && messages[id].length === 0) {
+			} else if (step === 'skip') {
+				// The speech request for this sentence failed. It used to be put back
+				// and waited for without end, which kept the microphone closed.
+				queue.shift();
+				if (!failureReported) {
+					failureReported = true;
+					toast.error($i18n.t('Part of the reply could not be spoken'));
+				}
+			} else if (step === 'done') {
+				// Also reached by a reply with nothing to speak (an image, say), which
+				// never gets a queue.
 				assistantSpeaking = false;
 				break;
 			} else {
