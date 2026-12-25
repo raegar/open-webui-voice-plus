@@ -11,6 +11,7 @@
 		pollTrackedJobs,
 		renderElapsedSeconds
 	} from '$lib/utils/videoStudio/jobTracking';
+	import { modelToPersist } from '$lib/utils/videoStudio/promptModel';
 	import { createSentBriefs } from '$lib/utils/videoStudio/sentBriefs';
 	import { workflowModeOfVideo, type WorkflowMode } from '$lib/utils/videoStudio/videoMeta';
 	import { deleteFileById } from '$lib/apis/files';
@@ -149,6 +150,9 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	// Guards the persist watcher: set whenever the model is changed for us (initial
 	// load, or a scene handoff) so those do not overwrite the saved default.
 	let lastPersistedModel = '';
+	// True while the selected model is the one adopted from a chat. Ticking a preference
+	// box then must not save it over the user's own default.
+	let modelAdoptedFromChat = false;
 	let workflowMode: WorkflowMode = 'text';
 	let creativeDirection = '';
 	let productionPrompt = '';
@@ -347,7 +351,11 @@ This is far too short to tell the whole scene, so do not try. Edit the creative 
 				...$settings,
 				videoPromptUseChatModel: useChatModel,
 				videoPromptDirectWholeCast: directWholeCast,
-				videoPromptModel: selectedModelId
+				videoPromptModel: modelToPersist(
+					selectedModelId,
+					$settings?.videoPromptModel,
+					modelAdoptedFromChat
+				)
 			});
 			await updateUserSettings(localStorage.token, { ui: $settings });
 		} catch (error) {
@@ -360,6 +368,8 @@ This is far too short to tell the whole scene, so do not try. Edit the creative 
 	// Selector does not dispatch a change event, so watch the value instead.
 	$: if (loaded && selectedModelId && selectedModelId !== lastPersistedModel) {
 		lastPersistedModel = selectedModelId;
+		// Picked by hand, so this one is theirs to save.
+		modelAdoptedFromChat = false;
 		void persistModelPreference();
 	}
 
@@ -861,6 +871,7 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 			) {
 				selectedModelId = handoff.modelId;
 				lastPersistedModel = handoff.modelId;
+				modelAdoptedFromChat = handoff.modelId !== $settings?.videoPromptModel;
 			}
 
 			// A roster turns this into a Ref2VA generation. Images arrive as file ids and
