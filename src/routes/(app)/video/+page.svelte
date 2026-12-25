@@ -11,6 +11,7 @@
 		pollTrackedJobs,
 		renderElapsedSeconds
 	} from '$lib/utils/videoStudio/jobTracking';
+	import { createSentBriefs } from '$lib/utils/videoStudio/sentBriefs';
 	import { workflowModeOfVideo, type WorkflowMode } from '$lib/utils/videoStudio/videoMeta';
 	import { deleteFileById } from '$lib/apis/files';
 	import {
@@ -213,6 +214,8 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	// Jobs whose submit request has not returned yet. The server only registers a job
 	// once the whole request has arrived, so the poller must not ask about these.
 	const submittingJobIds = new Set<string>();
+	// What the editor held when each brief was sent, so "Use prompt" can restore it.
+	const sentBriefs = createSentBriefs();
 	let queueJobs: VideoGenerationJob[] = [];
 	let queuePolling = false;
 	let destroyed = false;
@@ -1453,6 +1456,7 @@ Write the complete revised brief now.`
 		const outboundPrompt = hasDialogue
 			? castVoices.brief
 			: silenceProductionPrompt(productionPrompt.trim());
+		sentBriefs.remember(outboundPrompt, productionPrompt.trim());
 		if (castVoices.dropped > 0) {
 			toast.info(
 				`Left out ${castVoices.dropped === 1 ? 'a voice recording' : `${castVoices.dropped} voice recordings`} for characters who do not speak in this clip, so nobody else can borrow ${castVoices.dropped === 1 ? 'it' : 'them'}.`
@@ -1593,7 +1597,8 @@ Write the complete revised brief now.`
 		// History reports the mode differently from a fresh result, so read the frame flags too.
 		const mode = workflowModeOfVideo(video);
 		selectMode(mode);
-		productionPrompt = video.prompt;
+		// A clip made this visit gets the brief as written, not as pruned for sending.
+		productionPrompt = sentBriefs.forReuse(video.prompt);
 		revisionUndo = null;
 		promptApproved = false;
 		if (['16:9', '9:16', '1:1'].includes(video.aspect_ratio)) {
