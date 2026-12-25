@@ -1962,6 +1962,17 @@ async def chat_completion_files_handler(
     return body, {"sources": sources}
 
 
+# Keys the fork or the web UI put on the request that no provider understands.
+INTERNAL_REQUEST_KEYS = ("filter_ids", "terminal_id")
+
+
+def strip_internal_request_keys(form_data: dict) -> dict:
+    """Remove request keys that are for this app only before the provider call."""
+    for key in INTERNAL_REQUEST_KEYS:
+        form_data.pop(key, None)
+    return form_data
+
+
 def apply_params_to_form_data(form_data, model):
     params = form_data.pop("params", {})
     custom_params = params.pop("custom_params", {})
@@ -2282,7 +2293,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     # Process the form_data through the pipeline
     # Reinject filter_ids so external pipeline filters can check toggle state
-    form_data["filter_ids"] = metadata.get("filter_ids", [])
+    # A null selection counts as an empty one: Memory is opt-in per chat.
+    form_data["filter_ids"] = metadata.get("filter_ids") or []
     try:
         form_data = await process_pipeline_inlet_filter(
             request, form_data, user, models
@@ -2305,6 +2317,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         )
     except Exception as e:
         raise Exception(f"{e}")
+
+    # Both inlet stages have seen the chat's toggles; the provider must not.
+    form_data = strip_internal_request_keys(form_data)
 
     # Character attachments are resolved on every turn rather than copied into chat
     # history. This keeps the current profile authoritative even after old messages
