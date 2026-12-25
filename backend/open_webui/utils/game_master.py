@@ -884,7 +884,9 @@ def replies_written_under(
 
     Walks from message_id (inclusive) up to the entry's message (exclusive). A reply
     that was started clearly before the entry existed was written under older
-    direction and is not counted; a reply with no timestamp is.
+    direction and is not counted; a reply with no timestamp is. Neither is a
+    message the server put into the chat itself (a scheduled job's answer), nor a
+    reply that came back empty: no director's notes were acted on in either.
     """
     messages_map = messages_map or {}
     stop = entry_message_id or None
@@ -892,7 +894,10 @@ def replies_written_under(
     while current and current != stop and current not in seen:
         seen.add(current)
         message = messages_map.get(current) or {}
-        if message.get("role") == "assistant":
+        narrated = not message.get("incoming") and (
+            "content" not in message or bool(message_text(message))
+        )
+        if message.get("role") == "assistant" and narrated:
             stamp = message.get("timestamp")
             if (
                 isinstance(stamp, bool)
@@ -997,12 +1002,45 @@ def settle_entrances(state: Optional[dict]) -> Optional[dict]:
 # A note that says not to bring someone in yet must not bring them in. The hold-back
 # has to sit just before "introduce", in the same clause: "Do not stall. Introduce
 # Marek" and "Without delay, introduce Marek" are real instructions.
-_HOLD_BACK = re.compile(
-    r"(?:(?:\bnot|\bnever|n['\u2019]t)\b[^.!?\n:;,\u2014\u2013]{0,30}"
-    r"|\b(?:avoid|refrain|postpone|delay|hold off|holding off|rather than|instead of)"
-    r"(?:\s+\w+){0,2}\s+"
-    r"|\bwithout\s+)$"
+_CLAUSE_BREAK = re.compile(r"[.!?\n:;,\u2014\u2013]|\s-\s|\b(?:and|so|then|but)\b")
+_NEGATION = re.compile(r"(?:\bnot|\bnever|n['\u2019]t)\b")
+_HOLD_VERB = re.compile(
+    r"(?:\b(?:avoid|refrain|postpone|delay|hold off|holding off|rather than|instead of)"
+    r"(?:\s+\w+){0,2}\s+|\bwithout\s+)$"
 )
+# Words that turn a "not" into an order to get on with it: "do not forget to
+# introduce Marek", "don't wait before you introduce Marek".
+_GET_ON_WITH_IT = re.compile(
+    r"\b(?:forget\w*|fail\w*|hesitat\w*|wait\w*|postpon\w*|delay\w*|stall\w*"
+    r"|neglect\w*|hold(?:ing)? off|before|without)\b"
+)
+_CALLED_OFF = re.compile(r"\b(?:stop|no more|no longer)\b")
+
+
+def _held_back(before: str) -> bool:
+    """Whether the text leading up to "introduce" says not to, or not yet.
+
+    The GM is told not to keep postponing an NPC and often says so in its own note
+    ("do not postpone introducing Marek any longer"), so a hold-back word that is
+    itself negated is an instruction to introduce, not to wait.
+    """
+    clause = _CLAUSE_BREAK.split(before)[-1]
+    negations = list(_NEGATION.finditer(clause))
+    verb = _HOLD_VERB.search(clause)
+    if verb:
+        earlier = clause[: verb.start()]
+        return not (
+            any(negation.start() < verb.start() for negation in negations)
+            or _CALLED_OFF.search(earlier)
+        )
+    if not negations:
+        return False
+    last = negations[-1]
+    gap = clause[last.end() :]
+    if len(gap) > 30 or _GET_ON_WITH_IT.search(gap):
+        return False
+    # "Why not introduce Marek now?" is a suggestion to do it.
+    return not re.search(r"\bwhy\s*$", clause[: last.start()])
 
 
 def _note_introduces(lowered: str, name: str) -> bool:
@@ -1015,7 +1053,7 @@ def _note_introduces(lowered: str, name: str) -> bool:
     """
     pattern = r"introduc\w*\b[^.\n]{0,40}?(?<!\w)" + re.escape(name) + r"(?!\w)"
     for match in re.finditer(pattern, lowered):
-        if not _HOLD_BACK.search(lowered[: match.start()]):
+        if not _held_back(lowered[: match.start()]):
             return True
     return False
 

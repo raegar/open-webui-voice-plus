@@ -660,6 +660,18 @@ def test_replies_without_a_usable_timestamp_count_as_written():
     assert replies_written_under(STAMPED, None, "a1", 0) == 0
 
 
+def test_a_message_that_followed_no_notes_does_not_count_as_the_entrance():
+    # A scheduled job's answer put into the chat by the server.
+    job = {**STAMPED, "a2": {**STAMPED["a2"], "content": "Reminder sent.", "incoming": True}}
+    assert replies_written_under(job, "u3", "a1", 1_050_000) == 0
+    # A reply that failed before it wrote anything, or wrote only its thinking.
+    for content in ("", "<think>Where is Marek?</think>", [{"type": "text", "text": " "}]):
+        empty = {**STAMPED, "a2": {**STAMPED["a2"], "content": content}}
+        assert replies_written_under(empty, "u3", "a1", 1_050_000) == 0
+    written = {**STAMPED, "a2": {**STAMPED["a2"], "content": "The door opens."}}
+    assert replies_written_under(written, "u3", "a1", 1_050_000) == 1
+
+
 def test_the_root_entry_settles_once_the_first_reply_is_written():
     assert arrival_at("u1", "", 500_000)[0] == "entering"
     assert arrival_at("u2", "", 500_000)[0] == "on_stage"
@@ -709,6 +721,9 @@ def introduced(name, note):
         ("Marek", "Sam stalls rather than introduce Marek."),
         ("Marek", "Sam stalls instead of introducing Marek."),
         ("Marek", "End the scene without introducing Marek."),
+        ("Marek", "Postpone introducing Marek."),
+        ("Marek", "Sam is not ready so do not introduce Marek."),
+        ("Marek", "Do not let Sam introduce Marek."),
         # Named in a different sentence, or before the word.
         ("Marek", "Introduce tension. Marek is mentioned later."),
         ("Marek", "Marek was introduced last turn."),
@@ -734,6 +749,23 @@ def test_a_note_that_does_not_ask_for_the_introduction_leaves_the_npc_planned(na
         ("Marek", "Without delay, introduce Marek."),
         ("Marek", "If Alex does not leave, introduce Marek."),
         ("Marek", "Never introduce Marek before the bank; introduce Marek once they arrive."),
+        # A hold-back that is itself called off means: get on with it. The GM is
+        # told not to keep postponing an NPC and echoes that in its notes.
+        ("Marek", "Do not postpone introducing Marek any longer."),
+        ("Marek", "Do not delay introducing Marek."),
+        ("Marek", "Don't hold off introducing Marek any longer."),
+        ("Marek", "Stop delaying and introduce Marek."),
+        ("Marek", "Stop holding off introducing Marek."),
+        ("Marek", "Do not forget to introduce Marek."),
+        ("Marek", "Don't hesitate to introduce Marek."),
+        ("Marek", "Do not fail to introduce Marek."),
+        ("Marek", "Do not end the scene without introducing Marek."),
+        ("Marek", "Do not let the scene end before you introduce Marek."),
+        ("Marek", "Why not introduce Marek now?"),
+        ("Marek", "Don't wait any longer - introduce Marek."),
+        ("Marek", "If Alex still won't talk then introduce Marek."),
+        ("Marek", "This isn't working so introduce Marek to shake things up."),
+        ("Marek", "You must not keep postponing and should introduce Marek now."),
     ],
 )
 def test_a_note_that_asks_for_the_introduction_makes_the_npc_entering(name, note):
