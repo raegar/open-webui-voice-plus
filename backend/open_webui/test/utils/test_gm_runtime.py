@@ -280,6 +280,85 @@ def test_the_gm_being_off_means_no_call_and_no_entry(env):
     assert gm.is_running("chat") is False
 
 
+# --- an entrance already written has happened, whatever became of its turn pass -----
+
+
+def test_notes_stop_requiring_an_entrance_once_a_reply_was_written(env):
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=ENTERING, note="hold")
+    assert "Required in this reply" in gm.get_director_notes("user", "chat", "u2")
+    # a2's own turn pass failed or is still running: the entry on a1 is still nearest.
+    notes = gm.get_director_notes("user", "chat", "u3")
+    assert "Required in this reply" not in notes
+    assert "NPCs in the scene, played by you:\n- Marek: the nephew." in notes
+    assert env.table.entries[0].state["npcs"][0]["status"] == "entering"
+
+
+def test_a_failed_turn_pass_does_not_bring_the_entrance_back(env):
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=ENTERING, note="hold")
+    env.replies.append(RuntimeError("boom"))
+    assert run_pass(env, "a2") is None
+    assert "Required in this reply" not in gm.get_director_notes("user", "chat", "u3")
+    # Regenerating a2 answers u2 again, where the entrance is still to come.
+    assert "Required in this reply" in gm.get_director_notes("user", "chat", "u2")
+
+
+def test_notes_are_unchanged_when_the_gm_is_off_or_has_no_entry(env):
+    assert gm.get_director_notes("user", "chat", "u2") is None
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=ENTERING, note="hold")
+    env.table.session.enabled = False
+    assert gm.get_director_notes("user", "chat", "u2") is None
+
+
+def test_a_reroll_of_a_turn_pass_sees_the_arrival_its_reply_wrote(env):
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=ENTERING, note="hold")
+    env.replies.append(plan_reply(scene={"location": "the hall", "npc_ids": ["n1"]}))
+    first = run_pass(env, "a2")
+    env.replies.append(plan_reply(note="another way", scene={"location": "the hall", "npc_ids": ["n1"]}))
+    run_pass(env, "a2", kind="reroll", prior_override=first.prior_id, rejected_note=first.note)
+    assert [prompt_state(c)["npcs"][0]["status"] for c in env.calls] == ["on_stage", "on_stage"]
+
+
+def test_a_consult_after_a_failed_turn_pass_sees_the_arrival(env):
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=ENTERING, note="hold")
+    env.replies.append(plan_reply(scene={"location": "the hall", "npc_ids": ["n1"]}))
+    entry = run_pass(env, "a2", kind="consult")
+    assert prompt_state(env.calls[0])["npcs"][0]["status"] == "on_stage"
+    # The change log still reads from the plan as it was stored.
+    assert {"text": "Marek: arriving → on stage", "spoiler": False} in entry.patch["changes"]
+
+
+def test_table_talk_settles_an_entrance_already_written(env):
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=ENTERING, note="hold")
+
+    async def scenario():
+        env.replies += [
+            prose_reply("Understood."),
+            plan_reply(scene={"location": "the hall", "npc_ids": ["n1"]}),
+        ]
+        entry = await gm.run_table_talk(env.request, env.user, "chat", "a2", "m", "tone it down")
+        await asyncio.gather(*list(gm._tasks))
+        return entry
+
+    talk = asyncio.run(scenario())
+    assert talk.gm_reply == "Understood." and talk.state["npcs"][0]["status"] == "on_stage"
+    assert [e.kind for e in env.table.entries] == ["turn", "table_talk", "talk_plan"]
+    assert env.table.entries[0].state["npcs"][0]["status"] == "entering"
+
+
+def test_table_talk_before_the_entrance_leaves_it_pending(env):
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=ENTERING, note="hold")
+    env.replies.append(prose_reply("Understood."))
+
+    async def scenario():
+        entry = await gm.run_table_talk(env.request, env.user, "chat", "a1", "m", "who is coming?")
+        for task in list(gm._tasks):
+            task.cancel()
+        await asyncio.gather(*list(gm._tasks), return_exceptions=True)
+        return entry
+
+    assert asyncio.run(scenario()).state["npcs"][0]["status"] == "entering"
+
+
 # --- cadence ------------------------------------------------------------------------
 
 

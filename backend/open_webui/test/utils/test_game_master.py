@@ -593,3 +593,76 @@ def test_session_zero_now_plans_an_arc():
         state=None, last_note="", conversation=[{"role": "user", "content": "Hi"}],
     )[1]["content"]
     assert "the arc (a destination" in setup
+
+
+# --- Entrances are settled by position, not only by the next turn pass -----------
+
+from open_webui.utils.game_master import replies_written_under, state_as_of  # noqa: E402
+
+# u1 -> a1 -> u2 -> a2 -> u3, with the second each reply was started in.
+STAMPED = {
+    "u1": {"id": "u1", "parentId": None, "role": "user", "timestamp": 990},
+    "a1": {"id": "a1", "parentId": "u1", "role": "assistant", "timestamp": 1000},
+    "u2": {"id": "u2", "parentId": "a1", "role": "user", "timestamp": 1090},
+    "a2": {"id": "a2", "parentId": "u2", "role": "assistant", "timestamp": 1100},
+    "u3": {"id": "u3", "parentId": "a2", "role": "user", "timestamp": 1190},
+}
+ARRIVING = {"npcs": [{"id": "n1", "name": "Marek", "status": "entering", "card": "the nephew"}]}
+
+
+def arrival_at(message_id, entry_message_id, created_at, messages=STAMPED):
+    state = state_as_of(ARRIVING, "Sam: hold firm.", messages, message_id, entry_message_id, created_at)
+    return state["npcs"][0]["status"], render_director_notes("Sam: hold firm.", state)
+
+
+def test_an_entrance_is_still_required_in_the_reply_right_after_its_entry():
+    # The entry was made after a1; the reply to u2 is the one that brings Marek in.
+    status, notes = arrival_at("u2", "a1", 1_050_000)
+    assert status == "entering" and "Required in this reply" in notes
+
+
+def test_an_entrance_is_not_required_twice_when_the_next_pass_never_landed():
+    # a2 was written under the entry on a1, and a2's own pass failed or is still
+    # running: by the reply to u3, Marek is simply in the scene.
+    status, notes = arrival_at("u3", "a1", 1_050_000)
+    assert status == "on_stage"
+    assert "Required in this reply" not in notes and "NPCs in the scene, played by you" in notes
+    # The stored state is never touched.
+    assert ARRIVING["npcs"][0]["status"] == "entering"
+
+
+def test_a_reply_started_before_the_entry_existed_does_not_count_as_the_entrance():
+    # The player answered while the pass after a1 was still running, so a2 never saw
+    # the requirement: the reply to u3 must still carry it.
+    status, notes = arrival_at("u3", "a1", 1_150_000)
+    assert status == "entering" and "Required in this reply" in notes
+    assert replies_written_under(STAMPED, "u3", "a1", 1_150_000) == 0
+    # Within the slack between the browser's clock and the server's, it counts.
+    assert replies_written_under(STAMPED, "u3", "a1", 1_101_500) == 1
+
+
+def test_replies_without_a_usable_timestamp_count_as_written():
+    bare = {k: {f: v for f, v in m.items() if f != "timestamp"} for k, m in STAMPED.items()}
+    assert replies_written_under(bare, "u3", "a1", 1_150_000) == 1
+    odd = {**STAMPED, "a2": {**STAMPED["a2"], "timestamp": "yesterday"}}
+    assert replies_written_under(odd, "u3", "a1", 1_150_000) == 1
+    assert replies_written_under(None, "u3", "a1", 0) == 0
+    assert replies_written_under(STAMPED, None, "a1", 0) == 0
+
+
+def test_the_root_entry_settles_once_the_first_reply_is_written():
+    assert arrival_at("u1", "", 500_000)[0] == "entering"
+    assert arrival_at("u2", "", 500_000)[0] == "on_stage"
+    assert replies_written_under(STAMPED, "u3", "", 500_000) == 2
+
+
+def test_state_as_of_keeps_the_introduce_fallback_and_can_be_forced():
+    planned = {"npcs": [{"id": "n1", "name": "Marek", "status": "planned"}]}
+    # A note naming a planned NPC makes them entering; a written reply then settles that.
+    assert state_as_of(planned, "Introduce: Marek.", STAMPED, "u2", "a1", 0)["npcs"][0]["status"] == "entering"
+    assert state_as_of(planned, "Introduce: Marek.", STAMPED, "u3", "a1", 0)["npcs"][0]["status"] == "on_stage"
+    assert state_as_of(planned, "", STAMPED, "u3", "a1", 0)["npcs"][0]["status"] == "planned"
+    assert state_as_of(ARRIVING, "", STAMPED, "u2", "a1", 0, force=True)["npcs"][0]["status"] == "on_stage"
+    assert planned["npcs"][0]["status"] == "planned"
+    assert state_as_of(None, "note", STAMPED, "u3", "a1", 0) is None
+    assert state_as_of({}, "note", STAMPED, "u3", "a1", 0) == {}

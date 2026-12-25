@@ -770,6 +770,41 @@ def count_replies_since(
     return count
 
 
+# Browsers stamp a message in whole seconds, when it is sent; the server stamps an
+# entry in milliseconds. Both clocks are this machine's, so a little slack is enough.
+ENTRY_CLOCK_SLACK_MS = 2000
+
+
+def replies_written_under(
+    messages_map: Optional[dict],
+    message_id: Optional[str],
+    entry_message_id: Optional[str],
+    entry_created_at: int = 0,
+) -> int:
+    """Assistant replies an entry steered, between its own message and message_id.
+
+    Walks from message_id (inclusive) up to the entry's message (exclusive). A reply
+    that was started clearly before the entry existed was written under older
+    direction and is not counted; a reply with no timestamp is.
+    """
+    messages_map = messages_map or {}
+    stop = entry_message_id or None
+    count, current, seen = 0, message_id, set()
+    while current and current != stop and current not in seen:
+        seen.add(current)
+        message = messages_map.get(current) or {}
+        if message.get("role") == "assistant":
+            stamp = message.get("timestamp")
+            if (
+                isinstance(stamp, bool)
+                or not isinstance(stamp, (int, float))
+                or stamp * 1000 + ENTRY_CLOCK_SLACK_MS >= (entry_created_at or 0)
+            ):
+                count += 1
+        current = message.get("parentId")
+    return count
+
+
 def npcs_needing_portraits(state: Optional[dict], portraits: dict) -> list[dict]:
     """Entering or on-stage NPCs with a look and no portrait of that NPC yet.
 
@@ -854,6 +889,30 @@ def promote_introduced(state: dict, note: str) -> dict:
         if name and re.search(r"introduc\w*[^.\n]{0,40}?" + re.escape(name), lowered):
             npc["status"] = "entering"
     return state
+
+
+def state_as_of(
+    state: Optional[dict],
+    note: str,
+    messages_map: Optional[dict],
+    message_id: Optional[str],
+    entry_message_id: Optional[str],
+    entry_created_at: int = 0,
+    force: bool = False,
+) -> Optional[dict]:
+    """An entry's state as it stands at message_id: a copy, never the stored one.
+
+    Whoever was entering has arrived once a reply has been written under the entry
+    (or with force). Normally the turn pass after that reply records the arrival,
+    but that pass may still be running, may have failed, or may have been lost to a
+    restart, and the entrance must not be demanded a second time meanwhile.
+    """
+    if state is None:
+        return None
+    result = promote_introduced(copy.deepcopy(state), note)
+    if force or replies_written_under(messages_map, message_id, entry_message_id, entry_created_at):
+        result = settle_entrances(result)
+    return result
 
 
 def _profile(character: Any, key: str) -> str:
@@ -1310,8 +1369,11 @@ def get_director_notes(user_id: str, chat_id: str, message_id: Optional[str]) ->
     entry = GameMaster.get_entry(user_id, entry_id) if entry_id else None
     if not entry:
         return None
-    # The note may name an NPC to introduce without marking them entering.
-    state = promote_introduced(copy.deepcopy(entry.state or {}), entry.note)
+    # The note may name an NPC to introduce without marking them entering. message_id
+    # is the message being answered, so a regenerated reply still gets the entrance.
+    state = state_as_of(
+        entry.state or {}, entry.note, messages_map, message_id, entry.message_id, entry.created_at
+    )
     return render_director_notes(entry.note, state)
 
 
@@ -1415,12 +1477,20 @@ async def run_gm_pass(
                     kind = "setup"
                 before = state
                 # A turn pass follows a written reply, so whoever was entering has
-                # now arrived. Other passes come before the next reply is written.
-                if kind == "turn" and state is not None:
+                # now arrived. Other passes usually come before the next reply is
+                # written; when one has been written all the same (its own turn pass
+                # failed, or this rerolls that pass), the arrival counts for them too.
+                if state is not None and prior:
                     # Includes anyone the last note only named to introduce, since the
                     # actor was required to bring them in too.
-                    state = settle_entrances(
-                        promote_introduced(copy.deepcopy(state), prior.note if prior else "")
+                    state = state_as_of(
+                        state,
+                        prior.note,
+                        messages_map,
+                        message_id,
+                        prior.message_id,
+                        prior.created_at,
+                        force=kind == "turn",
                     )
 
                 await emit({"status": "running"})
@@ -1632,7 +1702,20 @@ async def run_table_talk(
                 index = GameMaster.get_entry_index(user.id, chat_id)
                 prior_id = find_state_entry_id(index, messages_map, message_id, inclusive=True)
                 prior = GameMaster.get_entry(user.id, prior_id) if prior_id else None
-                state = prior.state if prior else None
+                # As the plan stands now: an entrance already written has happened,
+                # even if the turn pass that would have recorded it never landed.
+                state = (
+                    state_as_of(
+                        prior.state,
+                        prior.note,
+                        messages_map,
+                        message_id,
+                        prior.message_id,
+                        prior.created_at,
+                    )
+                    if prior
+                    else None
+                )
 
                 models = request.app.state.MODELS
                 gm_model = resolve_gm_model(
