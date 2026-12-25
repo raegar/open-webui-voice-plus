@@ -78,8 +78,9 @@ async def test_a_selection_sent_by_the_caller_is_overridden(monkeypatch):
 async def test_the_real_inlet_passes_the_empty_selection_to_get_sorted_filters(monkeypatch):
     """End to end through the image's patched routers/pipelines.py.
 
-    The patch drops toggleable filters for any selection that is a list, and runs
-    everything for None, so what must be proved is that it receives [] here.
+    The patch runs a toggleable filter only when the selection is a list that names
+    it. Until 2026-12-25 it ran everything for None, and an image built before then
+    still does, so what must be proved is that it receives [] here.
     """
     seen = []
 
