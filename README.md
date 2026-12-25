@@ -1,3 +1,54 @@
+# Open WebUI Voice Plus: a personal fork of Open WebUI
+
+This repository is a personal fork of [Open WebUI](https://github.com/open-webui/open-webui). It is not an official release of Open WebUI and it is not supported: it is built for one person's single-user setup and published as it is. Open WebUI is the work of its authors and is distributed under the terms in [LICENSE](./LICENSE) and [LICENSE_HISTORY](./LICENSE_HISTORY); the fork changes neither the licence nor the Open WebUI branding. Upstream's own README is kept in full [below](#upstream-readme-open-webui-0810).
+
+## What this fork is
+
+The frontend is built from this repository, which is upstream Open WebUI 0.8.10 plus the fork's changes. It runs on upstream's 0.8.12 backend image with the fork's backend modules installed over it. Upstream has moved a long way since (0.14.x), so features and fixes from later upstream releases are not here; [docs/upstream-sync.md](docs/upstream-sync.md) describes the gap.
+
+## What it adds
+
+- **Video Studio**: a separate page that drafts a prompt with a chat model and renders clips through a MiniMax-H3 workflow in a ComfyUI on the host, with a job queue, history, reference pictures and voices, and "continue from end". Video generation from a normal chat stays text-only. See [docs/video-studio.md](docs/video-studio.md).
+- **Characters**: a library of character profiles with reference pictures and an optional voice, attached per chat. The first attached profile is the assistant's persona and later ones are supporting characters.
+- **Game Master**: an optional per-chat director that plans the plot, introduces NPCs and can be talked to out of character. See [docs/game-master-design.md](docs/game-master-design.md).
+- **Memories**: a page for browsing what an external memory pipeline has recorded, and a per-chat Memory switch. Recording is opt-in for each chat.
+- **Work mode and per-chat instructions**: chats can be marked private, and work mode hides them everywhere, including notifications.
+- **Scheduled jobs**: prompts that run on a schedule and write their reply into a chat.
+- **Incoming messages**: an endpoint that lets the owner's own agent write the first message of a chat. See [docs/incoming-messages.md](docs/incoming-messages.md).
+- **Voice mode**: an adaptive noise threshold, mute, a filter for speech-to-text noise, push-to-talk, and fixes for iPhone.
+- **Smaller changes**: "Narrate my turn", regenerating a chat image, an image model selector in chat, and an optional replacement of em-dashes in replies.
+
+## How it is built
+
+The image starts from upstream's Open WebUI 0.8.12 image, pinned by digest in the [Dockerfile](./Dockerfile), and replaces its frontend with one built from `src/`. Two scripts then change the backend: `scripts/overlay_backend.py` installs the fork's own modules and a short list of replaced upstream files, and `scripts/patch_upstream.py` makes asserted edits to a few upstream files. A last build step, `scripts/check_image.py`, fails the build if the result would not start. The details are in [docs/deployment.md](docs/deployment.md#how-the-image-is-assembled).
+
+## Running it
+
+The compose file describes the author's machine. To run the fork elsewhere:
+
+1. Copy `.env.example` to `.env` and set `WEBUI_SECRET_KEY` to a long random value. `docker compose` refuses to start without it.
+2. Edit `docker-compose.yaml`: its two bind mounts are host paths that will not exist on another machine, and its volume is declared external, so create it first with `docker volume create open-webui`.
+3. Build and start:
+
+   ```sh
+   docker build --pull=false -t open-webui-voice-plus:latest .
+   docker compose up -d
+   ```
+
+The app is then at `http://127.0.0.1:3000`. Video Studio needs a ComfyUI with the MiniMax-H3 models reachable from the container, image generation needs an AUTOMATIC1111-compatible server, and the Memories page needs the database of a memory pipeline; none of those is part of this repository. Without them the rest of the app still runs.
+
+## Documentation
+
+- [docs/README.md](docs/README.md) is the index of the fork's documents.
+- [CLAUDE.md](./CLAUDE.md) is the short version for a coding agent: how to test, how to deploy, and what not to do.
+- `sh scripts/verify.sh` runs every check the fork has; see [docs/testing.md](docs/testing.md).
+
+## Upstream README (Open WebUI 0.8.10)
+
+Everything below this line is upstream's README as it was at Open WebUI 0.8.10, unchanged. Its badges, sponsors and support channels are upstream's. **Its installation instructions install upstream Open WebUI, not this fork**: the `pip` package and the `ghcr.io/open-webui/open-webui` images contain none of the changes listed above.
+
+---
+
 # Open WebUI 👋
 
 ![GitHub stars](https://img.shields.io/github/stars/open-webui/open-webui?style=social)
