@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chats import ChatForm, Chats
+from open_webui.models.private_chats import PrivateChats
 from open_webui.socket.main import get_event_emitter
 from open_webui.tasks import has_active_tasks
 from open_webui.utils.auth import get_verified_user
@@ -34,6 +35,25 @@ class IncomingMessageResponse(BaseModel):
     chat_id: str
     message_id: str
     created: bool
+
+
+async def _carry_private_mark(user_id: str, old_chat_id: str, new_chat_id: str) -> None:
+    """Mark a chat started in place of a private one as private too.
+
+    The agent keeps sending to the id it knows. Once that chat is archived or
+    deleted its messages land in a new chat, which work mode would otherwise
+    show and announce. Open pages are told before the message is announced.
+    """
+    try:
+        if old_chat_id not in PrivateChats.get_chat_ids(user_id):
+            return
+        PrivateChats.set_private(user_id, new_chat_id, True)
+        emit = get_event_emitter(
+            {"user_id": user_id, "chat_id": new_chat_id, "message_id": None}, False
+        )
+        await emit({"type": "chat:private", "data": {"private": True}})
+    except Exception as e:
+        log.warning(f"Could not carry the private mark to the new chat: {e}")
 
 
 @router.post("/", response_model=IncomingMessageResponse)
@@ -87,6 +107,9 @@ async def receive_message(
             )
         except Exception as e:
             log.warning(f"Failed to write to chat_message table: {e}")
+
+    if created and form_data.chat_id:
+        await _carry_private_mark(user.id, form_data.chat_id, saved.id)
 
     emit = get_event_emitter(
         {"user_id": user.id, "chat_id": saved.id, "message_id": message["id"]}, False
