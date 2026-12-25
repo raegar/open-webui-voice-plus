@@ -26,7 +26,28 @@
 		if (thread) thread.scrollTop = thread.scrollHeight;
 	};
 
-	$: if (talk) void scrollDown();
+	// Follow the thread only when a new exchange arrives. Polling hands over a fresh
+	// list every few seconds, and that must not move what the player is reading.
+	let lastExchangeId: string | null = null;
+
+	const showLatest = async () => {
+		await tick();
+		if (!thread) return;
+		const bubbles = thread.querySelectorAll<HTMLElement>('[data-exchange]');
+		const last = bubbles[bubbles.length - 1];
+		// The player's own words at the top, so a long answer is read from its start.
+		if (last) {
+			thread.scrollTop += last.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+		}
+	};
+
+	$: {
+		const id = talk.length ? talk[talk.length - 1].id : '';
+		if (id !== lastExchangeId) {
+			lastExchangeId = id;
+			void showLatest();
+		}
+	}
 
 	const send = async (text: string, fromChatBox = false) => {
 		const message = text.trim();
@@ -50,11 +71,11 @@
 			onStatus(result.status);
 		} catch (error) {
 			toast.error(apiErrorText(error));
-			// Give the words back rather than losing them.
-			if (!draft) draft = message;
+			// Give the words back rather than losing them, ahead of anything typed since.
+			draft = draft.trim() ? `${message}\n${draft}` : message;
 		} finally {
+			// The answer, when there is one, is a new exchange: showLatest brings it up.
 			sending = null;
-			await scrollDown();
 		}
 	};
 
@@ -81,9 +102,10 @@
 	</div>
 
 	{#if talk.length || sending}
-		<div bind:this={thread} class="flex flex-col gap-2 max-h-72 overflow-y-auto pr-1">
+		<div bind:this={thread} role="log" class="flex flex-col gap-2 max-h-72 overflow-y-auto pr-1">
 			{#each talk as exchange (exchange.id)}
 				<div
+					data-exchange={exchange.id}
 					class="self-end max-w-[85%] rounded-lg bg-gray-100 dark:bg-gray-800 px-2 py-1 whitespace-pre-wrap"
 				>
 					{exchange.player}
@@ -111,7 +133,7 @@
 			class="flex-1 outline-hidden resize-none py-1 px-2 rounded-lg bg-gray-50 dark:bg-gray-850"
 			rows="2"
 			placeholder={$i18n.t('e.g. Could a rival for the ledger turn up soon?')}
-			disabled={!!sending}
+			aria-label={$i18n.t('Message to the GM')}
 		></textarea>
 		<button
 			class="px-2 py-1 rounded-lg bg-gray-100 dark:bg-gray-850 hover:bg-gray-200 dark:hover:bg-gray-800 disabled:opacity-50"
