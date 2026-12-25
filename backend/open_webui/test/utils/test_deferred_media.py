@@ -96,3 +96,40 @@ async def test_video_handler_ends_the_status_when_the_chat_is_gone(monkeypatch):
     assert events == [
         {"description": "Video generation failed: chat not found", "done": True, "error": True}
     ]
+
+
+@pytest.mark.anyio
+async def test_end_media_status_closes_the_status_as_an_error():
+    events = []
+
+    async def emitter(event):
+        events.append(event)
+
+    await mw.end_media_status(emitter, "Image generation failed")
+
+    assert events == [
+        {
+            "type": "status",
+            "data": {
+                "description": "Image generation failed",
+                "done": True,
+                "error": True,
+            },
+        }
+    ]
+
+
+@pytest.mark.anyio
+async def test_end_media_status_never_raises():
+    async def broken(event):
+        raise RuntimeError("socket closed")
+
+    await mw.end_media_status(None, "Video generation failed")
+    await mw.end_media_status(broken, "Video generation failed")
+
+
+def test_a_handler_that_fails_outside_its_own_checks_still_ends_the_status():
+    source = inspect.getsource(mw.background_tasks_handler)
+    for kind in ("image", "video"):
+        failed = source.index(f'log.exception("Deferred {kind} generation failed")')
+        assert "end_media_status(event_emitter" in source[failed : failed + 200]

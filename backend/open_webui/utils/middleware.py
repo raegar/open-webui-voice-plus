@@ -1569,6 +1569,21 @@ def image_failure_status(e: Exception, limit: int = 300) -> str:
     return f"Image generation failed: {reason}"
 
 
+async def end_media_status(event_emitter, description: str) -> None:
+    """End a "Requesting image/video" status that a failed handler left running."""
+    if not event_emitter:
+        return
+    try:
+        await event_emitter(
+            {
+                "type": "status",
+                "data": {"description": description, "done": True, "error": True},
+            }
+        )
+    except Exception:
+        log.exception("Could not end the media status")
+
+
 async def chat_image_generation_handler(
     request: Request, form_data: dict, extra_params: dict, user
 ):
@@ -3211,6 +3226,7 @@ async def background_tasks_handler(ctx):
                 )
             except Exception:
                 log.exception("Deferred image generation failed")
+                await end_media_status(event_emitter, "Image generation failed")
 
         if deferred_media_enabled(metadata, "video"):
             try:
@@ -3224,6 +3240,7 @@ async def background_tasks_handler(ctx):
                 )
             except Exception:
                 log.exception("Deferred video generation failed")
+                await end_media_status(event_emitter, "Video generation failed")
 
 
 async def non_streaming_chat_response_handler(response, ctx):
