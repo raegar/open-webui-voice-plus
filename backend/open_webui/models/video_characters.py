@@ -20,7 +20,17 @@ from uuid import uuid4
 
 from open_webui.internal.db import Base, engine, get_db
 from pydantic import BaseModel, Field
-from sqlalchemy import BigInteger, Boolean, Column, Integer, String, Text, inspect, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Column,
+    Integer,
+    String,
+    Text,
+    func,
+    inspect,
+    text,
+)
 
 
 log = logging.getLogger(__name__)
@@ -301,11 +311,19 @@ class VideoCharactersTable:
             )
             if existing:
                 return True
-            position = (
-                db.query(VideoChatCharacter)
-                .filter_by(user_id=user_id, chat_id=chat_id)
-                .count()
+            # After the last one attached, not at the number attached: once someone
+            # has been detached the count can be lower than a position still in
+            # use, and the newcomer would sort ahead of a character who was here
+            # first. The first profile in the order is the persona the model plays.
+            last = (
+                db.query(func.max(VideoChatCharacter.position))
+                .filter(
+                    VideoChatCharacter.user_id == user_id,
+                    VideoChatCharacter.chat_id == chat_id,
+                )
+                .scalar()
             )
+            position = 0 if last is None else last + 1
             db.add(
                 VideoChatCharacter(
                     id=str(uuid4()),

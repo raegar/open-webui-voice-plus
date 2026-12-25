@@ -125,6 +125,23 @@ def test_attaching_twice_keeps_one_link_and_its_place(user_id, chat_id):
     assert len(links(user_id, chat_id)) == 2
 
 
+def test_a_character_attached_later_never_jumps_ahead_of_one_already_there(user_id, chat_id):
+    """The first profile in the order is the persona the model plays, so the order
+    has to stay the order of attaching however many have come and gone."""
+    alex, sam, marek = add(user_id, "Alex"), add(user_id, "Sam"), add(user_id, "Marek")
+    for character in (alex, sam, marek):
+        VideoCharacters.attach(user_id, chat_id, character.id)
+    VideoCharacters.detach(user_id, chat_id, alex.id)
+    VideoCharacters.detach(user_id, chat_id, sam.id)
+    # Marek has been here all along; Alex comes back after him.
+    VideoCharacters.attach(user_id, chat_id, alex.id)
+    assert names(VideoCharacters.get_for_chat(user_id, chat_id)) == ["Marek", "Alex"]
+    VideoCharacters.attach(user_id, chat_id, sam.id)
+    assert names(VideoCharacters.get_for_chat(user_id, chat_id)) == ["Marek", "Alex", "Sam"]
+    positions = [links(user_id, chat_id)[c.id][0] for c in (marek, alex, sam)]
+    assert positions == sorted(set(positions))
+
+
 def test_only_the_callers_own_entries_can_be_attached(user_id, chat_id):
     theirs = add(f"user-{uuid4()}", "Marek")
     assert VideoCharacters.attach(user_id, chat_id, theirs.id) is False
