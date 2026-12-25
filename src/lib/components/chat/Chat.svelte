@@ -2603,22 +2603,29 @@
 
 		if (history.currentId && history.messages[history.currentId].done == true) {
 			const responseMessage = history.messages[history.currentId];
-			responseMessage.done = false;
-			await tick();
-
 			const model = $models
 				.filter((m) => m.id === (responseMessage?.selectedModelId ?? responseMessage.model))
 				.at(0);
 
-			if (model) {
-				await sendMessageSocket(
-					model,
-					createMessagesList(history, responseMessage.id),
-					history,
-					responseMessage.id,
-					_chatId
+			if (!model) {
+				// Nothing can be sent, so the message stays finished. Marked unfinished it
+				// would lose its buttons and leave the send button showing Stop for good.
+				toast.error(
+					$i18n.t('The model that wrote this message is not available, so it cannot be continued.')
 				);
+				return;
 			}
+
+			responseMessage.done = false;
+			await tick();
+
+			await sendMessageSocket(
+				model,
+				createMessagesList(history, responseMessage.id),
+				history,
+				responseMessage.id,
+				_chatId
+			);
 		}
 	};
 
