@@ -10,6 +10,7 @@ installed in the runtime image.
 
 import asyncio
 import base64
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -66,23 +67,44 @@ class FakeResponse:
 ADMIN = SimpleNamespace(id="u1", role="admin")
 
 
+def on_event_loop():
+    """Whether the caller runs on the event loop's thread, where blocking stalls the app."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 @pytest.fixture
 def backend(monkeypatch):
-    """Record every HTTP call and upload; answer txt2img with one picture by default."""
+    """Record every HTTP call and upload; answer txt2img with one picture by default.
+
+    A GET is unexpected unless a test sets ``get_response``. ``on_loop`` holds, for
+    each HTTP call in order, whether it was made on the event loop's thread.
+    """
     calls = SimpleNamespace(
         posts=[],
         gets=[],
         uploads=[],
+        on_loop=[],
         post_response=FakeResponse(body={"images": [PNG_B64], "info": "{}"}),
+        get_response=None,
     )
 
     def fake_post(*args, **kwargs):
         calls.posts.append(kwargs)
+        calls.on_loop.append(on_event_loop())
         return calls.post_response
 
     def fake_get(*args, **kwargs):
         calls.gets.append(kwargs)
-        raise AssertionError("the image router made an unexpected GET")
+        calls.on_loop.append(on_event_loop())
+        if calls.get_response is None:
+            raise AssertionError("the image router made an unexpected GET")
+        if isinstance(calls.get_response, Exception):
+            raise calls.get_response
+        return calls.get_response
 
     def fake_upload(request, image_data, content_type, metadata, user, db=None):
         calls.uploads.append(
@@ -603,3 +625,270 @@ def test_edit_failure_after_a_good_answer_reports_the_failure(monkeypatch):
     detail = edit_failure(monkeypatch, FakeResponse(200, {"created": 1}))
 
     assert detail == "[ERROR: 'data']"
+
+
+# --- slow backend calls stay off the event loop --------------------------------
+#
+# The Forge proxy holds every request, GETs included, until Forge has started.
+# A blocking call on the event loop would freeze the whole app for that time.
+
+
+
+def loaded():
+    """Forge's answer to "which checkpoint is loaded". Fresh each time: the router edits it."""
+    return FakeResponse(body={"sd_model_checkpoint": "loaded.safetensors"})
+
+
+def test_a1111_without_a_picked_model_uses_the_loaded_checkpoint(backend):
+    backend.get_response = loaded()
+
+    result = generate(make_request())
+
+    assert result == [{"url": "/api/v1/files/f1/content"}]
+    assert backend.gets == [
+        {
+            "url": "http://forge.test/sdapi/v1/options",
+            "headers": {"authorization": ""},
+            "timeout": 120,
+        }
+    ]
+    payload = backend.posts[0]["json"]
+    assert payload["override_settings"] == {"sd_model_checkpoint": "loaded.safetensors"}
+    assert payload["override_settings_restore_afterwards"] is True
+    assert backend.posts[0]["timeout"] == 180
+
+
+def test_a1111_generation_makes_no_http_call_on_the_event_loop(backend):
+    backend.get_response = loaded()
+
+    generate(make_request())
+
+    assert backend.on_loop == [False, False]  # the checkpoint question, then txt2img
+
+
+def test_app_keeps_running_while_forge_is_asked_for_its_checkpoint(
+    backend, monkeypatch
+):
+    released = threading.Event()
+
+    def held_get(*args, **kwargs):
+        # Only another task on the event loop can release this, as the proxy
+        # holds the request while Forge starts.
+        if not released.wait(timeout=5):
+            raise TimeoutError("the event loop was blocked by the checkpoint question")
+        return loaded()
+
+    async def scenario():
+        generation = asyncio.create_task(
+            images.image_generations(
+                make_request(), images.CreateImageForm(prompt="a lighthouse"), user=ADMIN
+            )
+        )
+        await asyncio.sleep(0.05)
+        released.set()
+        return await generation
+
+    monkeypatch.setattr(images.requests, "get", held_get)
+    assert asyncio.run(scenario()) == [{"url": "/api/v1/files/f1/content"}]
+
+
+def test_a1111_checkpoint_question_that_fails_stops_the_generation(backend):
+    backend.get_response = ConnectionError("connection refused")
+    request = make_request()
+
+    failure = generation_failure(request, model=None)
+
+    assert failure.detail == "[ERROR: connection refused]"
+    assert backend.posts == []
+    # A backend that is down for a moment must not switch the feature off.
+    assert request.app.state.config.ENABLE_IMAGE_GENERATION is True
+
+
+def test_openai_engine_without_a_picked_model_uses_the_configured_default(backend):
+    backend.post_response = FakeResponse(body={"data": [{"b64_json": PNG_B64}]})
+    request = make_request(
+        IMAGE_GENERATION_ENGINE="openai",
+        IMAGES_OPENAI_API_BASE_URL="http://openai.test/v1",
+        IMAGES_OPENAI_API_KEY="",
+        IMAGES_OPENAI_API_VERSION="",
+        IMAGES_OPENAI_API_PARAMS={},
+    )
+
+    result = generate(request)
+
+    assert result == [{"url": "/api/v1/files/f1/content"}]
+    assert backend.gets == []
+    assert backend.posts[0]["url"] == "http://openai.test/v1/images/generations"
+    assert backend.posts[0]["json"]["model"] == "dall-e-2"
+    assert backend.on_loop == [False]
+
+
+def settings_form(**overrides):
+    """What the admin Images page saves, with every field the router requires."""
+    fields = dict(
+        ENABLE_IMAGE_GENERATION=True,
+        ENABLE_IMAGE_PROMPT_GENERATION=True,
+        IMAGE_GENERATION_ENGINE="automatic1111",
+        IMAGE_GENERATION_MODEL="modelB.safetensors",
+        IMAGE_SIZE="512x768",
+        IMAGE_STEPS=20,
+        IMAGES_OPENAI_API_BASE_URL="",
+        IMAGES_OPENAI_API_KEY="",
+        IMAGES_OPENAI_API_VERSION="",
+        IMAGES_OPENAI_API_PARAMS={},
+        AUTOMATIC1111_BASE_URL="http://forge.test",
+        AUTOMATIC1111_API_AUTH=None,
+        AUTOMATIC1111_PARAMS={"cfg_scale": 5},
+        COMFYUI_BASE_URL="http://comfy.test/",
+        COMFYUI_API_KEY="",
+        COMFYUI_WORKFLOW="",
+        COMFYUI_WORKFLOW_NODES=[],
+        IMAGES_GEMINI_API_BASE_URL="",
+        IMAGES_GEMINI_API_KEY="",
+        IMAGES_GEMINI_ENDPOINT_METHOD="",
+        ENABLE_IMAGE_EDIT=False,
+        IMAGE_EDIT_ENGINE="openai",
+        IMAGE_EDIT_MODEL="",
+        IMAGE_EDIT_SIZE="",
+        IMAGES_EDIT_OPENAI_API_BASE_URL="",
+        IMAGES_EDIT_OPENAI_API_KEY="",
+        IMAGES_EDIT_OPENAI_API_VERSION="",
+        IMAGES_EDIT_GEMINI_API_BASE_URL="",
+        IMAGES_EDIT_GEMINI_API_KEY="",
+        IMAGES_EDIT_COMFYUI_BASE_URL="",
+        IMAGES_EDIT_COMFYUI_API_KEY="",
+        IMAGES_EDIT_COMFYUI_WORKFLOW="",
+        IMAGES_EDIT_COMFYUI_WORKFLOW_NODES=[],
+    )
+    fields.update(overrides)
+    return images.ImagesConfig(**fields)
+
+
+def save_settings(request, **overrides):
+    return asyncio.run(
+        images.update_config(request, settings_form(**overrides), user=ADMIN)
+    )
+
+
+def test_saving_settings_switches_the_checkpoint_off_the_event_loop(backend):
+    backend.get_response = loaded()
+    backend.post_response = FakeResponse(body={})
+    request = make_request()
+
+    saved = save_settings(request)
+
+    assert saved["IMAGE_GENERATION_MODEL"] == "modelB.safetensors"
+    assert saved["AUTOMATIC1111_PARAMS"] == {"cfg_scale": 5}
+    assert saved["COMFYUI_BASE_URL"] == "http://comfy.test"
+    assert request.app.state.config.IMAGE_GENERATION_MODEL == "modelB.safetensors"
+    assert backend.gets[0]["url"] == "http://forge.test/sdapi/v1/options"
+    assert backend.gets[0]["timeout"] == 120
+    (post,) = backend.posts
+    assert post["url"] == "http://forge.test/sdapi/v1/options"
+    assert post["json"] == {"sd_model_checkpoint": "modelB.safetensors"}
+    assert post["timeout"] == 120
+    assert backend.on_loop == [False, False]
+
+
+def test_saving_settings_leaves_a_checkpoint_that_is_already_loaded(backend):
+    backend.get_response = loaded()
+
+    save_settings(make_request(), IMAGE_GENERATION_MODEL="loaded.safetensors")
+
+    assert len(backend.gets) == 1
+    assert backend.posts == []
+
+
+def test_saving_settings_succeeds_while_the_backend_is_down(backend):
+    backend.get_response = ConnectionError("connection refused")
+
+    saved = save_settings(make_request())
+
+    assert saved["IMAGE_GENERATION_MODEL"] == "modelB.safetensors"
+    assert backend.posts == []
+
+
+def test_saving_settings_for_another_engine_asks_no_backend(backend):
+    saved = save_settings(
+        make_request(), IMAGE_GENERATION_ENGINE="openai", IMAGE_GENERATION_MODEL="m"
+    )
+
+    assert saved["IMAGE_GENERATION_ENGINE"] == "openai"
+    assert backend.gets == [] and backend.posts == []
+
+
+def test_saving_settings_still_rejects_a_malformed_size(backend):
+    backend.get_response = loaded()
+    backend.post_response = FakeResponse(body={})
+
+    with pytest.raises(images.HTTPException) as failure:
+        save_settings(make_request(), IMAGE_SIZE="large")
+
+    assert failure.value.status_code == 400
+
+
+def verify(request):
+    return asyncio.run(images.verify_url(request, user=ADMIN))
+
+
+def test_verifying_the_a1111_url_asks_off_the_event_loop(backend):
+    backend.get_response = loaded()
+
+    assert verify(make_request()) is True
+    assert backend.gets == [
+        {
+            "url": "http://forge.test/sdapi/v1/options",
+            "headers": {"authorization": ""},
+            "timeout": 120,
+        }
+    ]
+    assert backend.on_loop == [False]
+
+
+@pytest.mark.parametrize(
+    "answer", [FakeResponse(503, PROXY_BUSY), ConnectionError("connection refused")]
+)
+def test_verifying_an_a1111_url_that_fails_is_reported(backend, answer):
+    backend.get_response = answer
+    request = make_request()
+
+    with pytest.raises(images.HTTPException) as failure:
+        verify(request)
+
+    assert failure.value.status_code == 400
+    assert failure.value.detail == images.ERROR_MESSAGES.INVALID_URL
+    assert request.app.state.config.ENABLE_IMAGE_GENERATION is True
+
+
+def test_verifying_the_comfyui_url_asks_off_the_event_loop(backend):
+    backend.get_response = FakeResponse(body={})
+    request = make_request(
+        IMAGE_GENERATION_ENGINE="comfyui",
+        COMFYUI_BASE_URL="http://comfy.test",
+        COMFYUI_API_KEY="k",
+    )
+
+    assert verify(request) is True
+    assert backend.gets[0]["url"] == "http://comfy.test/object_info"
+    assert backend.gets[0]["headers"] == {"Authorization": "Bearer k"}
+    assert backend.on_loop == [False]
+
+
+def test_verifying_a_comfyui_url_that_fails_is_reported(backend):
+    backend.get_response = FakeResponse(500, None)
+    request = make_request(
+        IMAGE_GENERATION_ENGINE="comfyui",
+        COMFYUI_BASE_URL="http://comfy.test",
+        COMFYUI_API_KEY="",
+    )
+
+    with pytest.raises(images.HTTPException) as failure:
+        verify(request)
+
+    assert failure.value.status_code == 400
+    assert backend.gets[0]["headers"] is None
+
+
+def test_verifying_an_engine_without_a_url_check_asks_nothing(backend):
+    assert verify(make_request(IMAGE_GENERATION_ENGINE="openai")) is True
+    assert backend.gets == []

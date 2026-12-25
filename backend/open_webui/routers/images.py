@@ -289,7 +289,8 @@ async def update_config(
     )
 
     request.app.state.config.IMAGE_GENERATION_ENGINE = form_data.IMAGE_GENERATION_ENGINE
-    set_image_model(request, form_data.IMAGE_GENERATION_MODEL)
+    # In a thread: for Automatic1111 this asks the backend, which can take minutes.
+    await asyncio.to_thread(set_image_model, request, form_data.IMAGE_GENERATION_MODEL)
     if form_data.IMAGE_SIZE == "auto" and not re.match(
         IMAGE_AUTO_SIZE_MODELS_REGEX_PATTERN, form_data.IMAGE_GENERATION_MODEL
     ):
@@ -438,7 +439,8 @@ def get_automatic1111_api_auth(request: Request):
 async def verify_url(request: Request, user=Depends(get_admin_user)):
     if request.app.state.config.IMAGE_GENERATION_ENGINE == "automatic1111":
         try:
-            r = requests.get(
+            r = await asyncio.to_thread(
+                requests.get,
                 url=f"{request.app.state.config.AUTOMATIC1111_BASE_URL}/sdapi/v1/options",
                 headers={"authorization": get_automatic1111_api_auth(request)},
                 timeout=120,
@@ -454,7 +456,8 @@ async def verify_url(request: Request, user=Depends(get_admin_user)):
                 "Authorization": f"Bearer {request.app.state.config.COMFYUI_API_KEY}"
             }
         try:
-            r = requests.get(
+            r = await asyncio.to_thread(
+                requests.get,
                 url=f"{request.app.state.config.COMFYUI_BASE_URL}/object_info",
                 headers=headers,
             )
@@ -685,7 +688,9 @@ async def image_generations(
 
     metadata = metadata or {}
 
-    model = form_data.model or get_image_model(request)
+    # In a thread: for Automatic1111 with no model picked this asks the backend
+    # which checkpoint is loaded, and the Forge proxy holds that until Forge is up.
+    model = form_data.model or await asyncio.to_thread(get_image_model, request)
     log.info(
         "Generating image with model %s (request=%s)",
         model,
