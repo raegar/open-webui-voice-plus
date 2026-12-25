@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext, onDestroy } from 'svelte';
+	import { get } from 'svelte/store';
 	import { toast } from 'svelte-sonner';
 
 	import {
@@ -43,7 +44,8 @@
 	let status: GameMasterStatus | null = null;
 	let characters: VideoCharacter[] = [];
 	let loadedChatId: string | null | undefined = undefined;
-	let seenVersion = 0;
+	// Passes made before this panel opened are in the first load already.
+	let seenVersion = get(gameMasterVersion);
 	let seenCharacterVersion = 0;
 	let saving = false;
 	let consulting = false;
@@ -109,14 +111,38 @@
 		}
 	};
 
+	// Chat keeps its own list of this chat's passes, for the "GM" markers on replies and
+	// for /gm, and reloads it when the shared version changes. Only the pass after a reply
+	// announces itself there. This is what that list was last known to agree with.
+	let indexSignature = '';
+	let indexSignatureFor: string | null = null;
+
+	/** Every status that arrives for the chat on screen goes through here. */
+	const adopt = (next: GameMasterStatus, forChat: string) => {
+		status = next;
+		const signature = `${next.enabled}:${next.entries}`;
+		if (indexSignatureFor === forChat && signature !== indexSignature) {
+			// The GM was switched on or off, or a pass landed unannounced (a consult, a
+			// reroll, the plan after table talk). Bump the version so Chat reloads its
+			// list, and count the bump as seen here so this panel does not load twice.
+			gameMasterVersion.update((n) => {
+				seenVersion = n + 1;
+				return n + 1;
+			});
+		}
+		indexSignature = signature;
+		indexSignatureFor = forChat;
+	};
+
 	const refresh = async () => {
 		if (!hasChat || !chatId) {
 			status = null;
 			return;
 		}
+		const forChat = chatId;
 		try {
-			status = await getGameMaster(localStorage.token, chatId);
-			if (!editingAgenda) agenda = status.config.agenda ?? '';
+			adopt(await getGameMaster(localStorage.token, forChat), forChat);
+			if (!editingAgenda) agenda = status?.config?.agenda ?? '';
 		} catch (error) {
 			console.error(error);
 		}
@@ -143,6 +169,17 @@
 	$: if ($gameMasterVersion !== seenVersion) {
 		seenVersion = $gameMasterVersion;
 		void refresh();
+	}
+
+	// Settings chosen before the first message are saved just after the chat is created,
+	// and are cleared from the pending store once they are. Whatever was read when the
+	// chat appeared is from before that and says the GM is off, here and in Chat's list
+	// of passes, so both read again.
+	let hadPending = false;
+	$: {
+		const has = !!pending;
+		if (hadPending && !has && hasChat) gameMasterVersion.update((n) => n + 1);
+		hadPending = has;
 	}
 
 	$: if ($characterStateVersion !== seenCharacterVersion) {
@@ -173,9 +210,10 @@
 			});
 			return true;
 		}
+		const forChat = chatId;
 		saving = true;
 		try {
-			status = await updateGameMaster(localStorage.token, chatId, changes);
+			adopt(await updateGameMaster(localStorage.token, forChat, changes), forChat);
 			schedulePoll();
 			return true;
 		} catch (error) {
@@ -218,9 +256,10 @@
 
 	const consult = async () => {
 		if (!chatId) return;
+		const forChat = chatId;
 		consulting = true;
 		try {
-			status = await consultGameMaster(localStorage.token, chatId);
+			adopt(await consultGameMaster(localStorage.token, forChat), forChat);
 			schedulePoll();
 		} catch (error) {
 			toast.error(apiErrorText(error));
@@ -231,9 +270,10 @@
 
 	const reroll = async () => {
 		if (!chatId) return;
+		const forChat = chatId;
 		rerolling = true;
 		try {
-			status = await rerollGameMaster(localStorage.token, chatId);
+			adopt(await rerollGameMaster(localStorage.token, forChat), forChat);
 			schedulePoll();
 		} catch (error) {
 			toast.error(apiErrorText(error));
@@ -243,7 +283,8 @@
 	};
 
 	const setStatus = (next: GameMasterStatus) => {
-		status = next;
+		if (!chatId) return;
+		adopt(next, chatId);
 		schedulePoll();
 	};
 

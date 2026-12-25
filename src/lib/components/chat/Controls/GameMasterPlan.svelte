@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
+	import { get } from 'svelte/store';
 	import { toast } from 'svelte-sonner';
 
 	import Modal from '$lib/components/common/Modal.svelte';
@@ -27,7 +28,7 @@
 	// The whole plan is one big spoiler: covered until the player chooses to look.
 	let revealed = false;
 	let pollTimer: ReturnType<typeof setTimeout> | null = null;
-	let seenVersion = 0;
+	let seenVersion = get(gameMasterVersion);
 
 	// Modal closes itself by clearing its bound flag; mirror that into the store.
 	let show = false;
@@ -38,9 +39,10 @@
 		if (pollTimer) clearTimeout(pollTimer);
 	}
 	$: if (show && chatId) void load();
-	$: if (show && $gameMasterVersion !== seenVersion) {
+	// Opening loads the plan anyway, so a pass made while this was closed is not news.
+	$: if ($gameMasterVersion !== seenVersion) {
 		seenVersion = $gameMasterVersion;
-		void load();
+		if (show) void load();
 	}
 
 	$: plan = status?.current?.state ?? null;
