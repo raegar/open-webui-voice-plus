@@ -122,16 +122,18 @@
 
 		page = 1;
 		chatList = null;
+		// Whether more pages exist is judged on the page as fetched, before work mode
+		// filters it: a first page of only private chats must not end the search.
+		let firstPage = null;
 		if (query === '') {
-			chatList = withoutHidden(await getChatList(localStorage.token, page), $hiddenChatIds);
+			firstPage = await getChatList(localStorage.token, page);
+			chatList = withoutHidden(firstPage, $hiddenChatIds);
 		} else {
 			searchDebounceTimeout = setTimeout(async () => {
-				chatList = withoutHidden(
-					await getChatListBySearchText(localStorage.token, query, page),
-					$hiddenChatIds
-				);
+				const matches = await getChatListBySearchText(localStorage.token, query, page);
+				chatList = withoutHidden(matches, $hiddenChatIds);
 
-				if ((chatList ?? []).length === 0) {
+				if ((matches ?? []).length === 0) {
 					allChatsLoaded = true;
 				} else {
 					allChatsLoaded = false;
@@ -144,7 +146,7 @@
 		history = null;
 		selectedModels = [''];
 
-		if ((chatList ?? []).length === 0) {
+		if ((firstPage ?? []).length === 0) {
 			allChatsLoaded = true;
 		} else {
 			allChatsLoaded = false;
@@ -334,7 +336,7 @@
 				{#if chatList}
 					<hr class="border-gray-50 dark:border-gray-850/30 my-3" />
 
-					{#if chatList.length === 0}
+					{#if chatList.length === 0 && allChatsLoaded}
 						<div class="text-xs text-gray-500 dark:text-gray-400 text-center px-5 py-4">
 							{$i18n.t('No results found')}
 						</div>
