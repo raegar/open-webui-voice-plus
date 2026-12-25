@@ -9,14 +9,29 @@
 // of stock phrases followed by one other word.
 
 // Each phrase must be followed by punctuation, a space or the end.
-const STOCK = /^(?:(?:thanks|thank you|thankyou|bye|goodbye|you)(?:[.!,\s]+|$))+$/i;
+const STOCK = /^(?:(?:thanks|thank you|thankyou|bye|goodbye|you)(?:[-.!,\s]+|$))+$/i;
+// A sound description and nothing else: "[Music]", "(silence)", "*laughs*", "♪ Music ♪".
+const ANNOTATION = /^[\[(*♪][^\])*♪]*[\])*♪][.!]?$/;
+// Sign-offs Whisper learned from video captions. Compared after lower-casing and
+// reducing punctuation to single spaces.
+const CAPTION_LINES = new Set([
+	'thanks for watching',
+	'thank you for watching',
+	'thank you so much for watching',
+	'thanks for watching bye',
+	'please subscribe',
+	'please subscribe to my channel'
+]);
+const CAPTION_CREDIT = /^(?:subtitles|captions|transcription|translated) by /;
 const CYRILLIC = /[\u0400-\u04ff]/;
 const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/;
 // No ASCII letter or digit at all: punctuation, symbols, or another script.
 const NO_WORD_CHARS = /^\W+$/;
 const TIME = /\b\d{1,2}\s*[ap]\.?m\b\.?/gi;
 const TEMPERATURE = /\d+(?:[.,]\d+)?\s*[°º]\s*(?:[cf]\b)?/gi;
-const REPEATED_MEASUREMENT = /^[\w\s]*\d+([.,]\d+)?\s*[a-z]{1,3}(\s+[\d.,]+\s*[a-z°]{0,3}){2,}/i;
+// The whole transcript is a number with a short unit, then more of the same. Anchored at
+// both ends: "Wake me at 6 or 6 30." has the same shape in its middle.
+const REPEATED_MEASUREMENT = /^\d+(?:[.,]\d+)?\s*[a-z]{1,3}(?:\s+[\d.,]+\s*[a-z°]{0,3}){2,}\W*$/i;
 const FILLER = new Set([
 	'and',
 	'the',
@@ -49,6 +64,12 @@ export const hallucinationReason = (text: string | null | undefined): string | n
 	if (CJK.test(t)) return 'cjk';
 	if (NO_WORD_CHARS.test(t)) return 'punctuation-only';
 	if (STOCK.test(t)) return 'stock-phrase';
+	if (ANNOTATION.test(t)) return 'annotation';
+	const plain = t
+		.toLowerCase()
+		.replace(/[^a-z0-9']+/g, ' ')
+		.trim();
+	if (CAPTION_LINES.has(plain) || CAPTION_CREDIT.test(plain)) return 'caption-line';
 
 	const tokens = t
 		.toLowerCase()
@@ -86,8 +107,11 @@ export const hallucinationReason = (text: string | null | undefined): string | n
 	if (tokens.length >= 3 && counts.size <= 2 && tokens.every((tok) => FILLER.has(tok))) {
 		return 'filler';
 	}
-	// One token is most of a longer utterance.
-	if (tokens.length >= 4 && maxCount / tokens.length > 0.6) return 'repeated-token';
+	// One token is most of a longer utterance. Six, because people do say "No, no, no, no!"
+	// and "Yes, yes, yes, please"; Whisper's loops run much longer.
+	if (tokens.length >= 6 && maxCount / tokens.length > 0.6) return 'repeated-token';
+	// The same word five times and nothing else.
+	if (tokens.length >= 5 && counts.size === 1) return 'repeated-token';
 
 	const digits = tokens.filter((tok) => NUMBER.test(tok));
 	// "2 2 3 4 4 5 5 5 10 5 5"

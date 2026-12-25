@@ -6,6 +6,16 @@ describe('voice mode transcripts that are sent', () => {
 	it.each([
 		'Good morning.',
 		'Good morning',
+		// Short repeats and numbers a person does say.
+		'Yes, yes, yes, please',
+		'No, no, no, no!',
+		'Very very very good',
+		'Run, run, run, Sam!',
+		'Wake me at 6 or 6 30.',
+		'Add 2 and 2 and 3',
+		'I am 5 ft 10 and 160 lbs',
+		'Thank you very much.',
+		'(I think) we should go.',
 		"Let's go to the park.",
 		'Let me think about that',
 		'My name is Alex.',
@@ -87,6 +97,23 @@ describe('voice mode transcripts that are sent', () => {
 
 describe('voice mode transcripts that are dropped as noise', () => {
 	it.each([
+		// Caption sign-offs and sound descriptions Whisper produces from noise.
+		'Thanks for watching!',
+		'Thank you for watching.',
+		'Thank you so much for watching!',
+		'Please subscribe.',
+		'Subtitles by the Amara.org community',
+		'Bye-bye.',
+		'Thank you. Bye-bye.',
+		'[Music]',
+		'(music)',
+		'♪ Music ♪',
+		'[BLANK_AUDIO]',
+		'(silence)',
+		'[ Silence ]',
+		'*laughs*',
+		'(applause)',
+		'no no no no no no no no',
 		// The examples named in the comments of the filter this module replaced.
 		'2 2 3 4 4 5 5 5 10 5 5',
 		'1 holi 2 holivi 1 loss 1 holi 2 hol Stacy',
@@ -154,6 +181,9 @@ describe('voice mode transcripts that are dropped as noise', () => {
 		['3 4 5 6', 'digit-stream'],
 		['1 holi 2 holivi 1 loss 1 holi 2 hol Stacy', 'digits-and-fragments'],
 		['no no no no no', 'repeated-token'],
+		['[Music]', 'annotation'],
+		['Thanks for watching!', 'caption-line'],
+		['5 st 10 tbs 5 st', 'repeated-measurement'],
 		['Спасибо за просмотр', 'cyrillic'],
 		['谢谢 谢谢', 'cjk'],
 		['...', 'punctuation-only']
