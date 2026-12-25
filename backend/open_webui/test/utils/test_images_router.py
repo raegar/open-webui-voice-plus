@@ -913,3 +913,166 @@ def test_verifying_a_comfyui_url_that_fails_is_reported(backend):
 def test_verifying_an_engine_without_a_url_check_asks_nothing(backend):
     assert verify(make_request(IMAGE_GENERATION_ENGINE="openai")) is True
     assert backend.gets == []
+
+
+# --- who may generate ----------------------------------------------------------
+
+
+def test_generate_endpoint_asks_for_the_permission_of_a_non_admin(backend, monkeypatch):
+    asked = []
+
+    def fake_has_permission(user_id, permission, defaults):
+        asked.append((user_id, permission))
+        return user_id == "allowed"
+
+    monkeypatch.setattr(images, "has_permission", fake_has_permission)
+    form = regeneration_form(model="modelA.safetensors")
+
+    with pytest.raises(images.HTTPException) as failure:
+        asyncio.run(
+            images.generate_images(
+                make_request(), form, user=SimpleNamespace(id="refused", role="user")
+            )
+        )
+    assert failure.value.status_code == 403
+    assert backend.posts == []
+
+    result = asyncio.run(
+        images.generate_images(
+            make_request(), form, user=SimpleNamespace(id="allowed", role="user")
+        )
+    )
+    assert result == [{"url": "/api/v1/files/f1/content"}]
+    assert asked == [
+        ("refused", "features.image_generation"),
+        ("allowed", "features.image_generation"),
+    ]
+
+
+# --- the model list the chat picker and the admin page read --------------------
+
+
+def test_a1111_model_list_names_each_checkpoint(backend):
+    backend.get_response = FakeResponse(
+        body=[
+            {"title": "modelA.safetensors [abc123]", "model_name": "modelA"},
+            {"title": "modelB.safetensors [def456]", "model_name": "modelB"},
+        ]
+    )
+
+    assert images.get_models(make_request(), user=ADMIN) == [
+        {"id": "modelA.safetensors [abc123]", "name": "modelA"},
+        {"id": "modelB.safetensors [def456]", "name": "modelB"},
+    ]
+    assert backend.gets == [
+        {
+            "url": "http://forge.test/sdapi/v1/sd-models",
+            "headers": {"authorization": ""},
+            "timeout": 120,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer", [FakeResponse(503, PROXY_BUSY), ConnectionError("connection refused")]
+)
+def test_a1111_model_list_failure_is_reported_and_leaves_the_feature_on(
+    backend, answer
+):
+    backend.get_response = answer
+    request = make_request()
+
+    with pytest.raises(images.HTTPException) as failure:
+        images.get_models(request, user=ADMIN)
+
+    assert failure.value.status_code == 400
+    assert failure.value.detail.startswith("[ERROR: ")
+    # A backend that is still starting must not switch image generation off.
+    assert request.app.state.config.ENABLE_IMAGE_GENERATION is True
+
+
+def test_openai_model_list_is_fixed_and_asks_no_backend(backend):
+    models = images.get_models(
+        make_request(IMAGE_GENERATION_ENGINE="openai"), user=ADMIN
+    )
+
+    assert [model["id"] for model in models][:2] == ["dall-e-2", "dall-e-3"]
+    assert backend.gets == []
+
+
+# --- storing a generated picture ------------------------------------------------
+
+
+@pytest.fixture
+def storage(monkeypatch):
+    """Stand in for the files router and the chat-file link table."""
+    calls = SimpleNamespace(uploads=[], links=[])
+
+    def fake_upload_file_handler(request, file, metadata, process, user):
+        calls.uploads.append(
+            SimpleNamespace(
+                filename=file.filename,
+                content_type=file.headers["content-type"],
+                data=file.file.read(),
+                metadata=metadata,
+                process=process,
+            )
+        )
+        return SimpleNamespace(id="f9")
+
+    def fake_insert_chat_files(**kwargs):
+        calls.links.append(kwargs)
+
+    monkeypatch.setattr(images, "upload_file_handler", fake_upload_file_handler)
+    monkeypatch.setattr(images.Chats, "insert_chat_files", fake_insert_chat_files)
+    return calls
+
+
+def storing_request():
+    request = make_request()
+    request.app.url_path_for = lambda name, **params: f"/{name}/{params['id']}"
+    return request
+
+
+def test_upload_stores_the_picture_unprocessed_under_its_type(storage):
+    file_item, url = images.upload_image(
+        storing_request(), b"png-bytes", "image/png", {"prompt": "a red door"}, ADMIN
+    )
+
+    assert file_item.id == "f9"
+    assert url == "/get_file_content_by_id/f9"
+    (upload,) = storage.uploads
+    assert upload.filename == "generated-image.png"
+    assert upload.content_type == "image/png"
+    assert upload.data == b"png-bytes"
+    assert upload.metadata == {"prompt": "a red door"}
+    assert upload.process is False
+    assert storage.links == []
+
+
+def test_upload_links_the_picture_to_its_chat_message(storage):
+    images.upload_image(
+        storing_request(),
+        b"png-bytes",
+        "image/png",
+        {"chat_id": "c1", "message_id": "m1"},
+        ADMIN,
+    )
+
+    assert storage.links == [
+        {
+            "chat_id": "c1",
+            "message_id": "m1",
+            "file_ids": ["f9"],
+            "user_id": "u1",
+            "db": None,
+        }
+    ]
+
+
+def test_upload_does_not_link_without_both_ids(storage):
+    images.upload_image(
+        storing_request(), b"png-bytes", "image/png", {"chat_id": "c1"}, ADMIN
+    )
+
+    assert storage.links == []
