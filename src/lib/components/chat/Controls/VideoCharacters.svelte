@@ -13,7 +13,12 @@
 		type VideoCharacter
 	} from '$lib/apis/videos';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
-	import { characterStateVersion, pendingChatCharacterIds, settings } from '$lib/stores';
+	import {
+		characterStateVersion,
+		pendingChatCharacterIds,
+		settings,
+		temporaryChatEnabled
+	} from '$lib/stores';
 	import { updateUserSettings } from '$lib/apis/users';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { createMessagesList } from '$lib/utils';
@@ -60,6 +65,9 @@
 	let seenStateVersion = get(characterStateVersion);
 	let refreshingStates = false;
 	$: autoTrack = ($settings as any)?.autoTrackCharacterState !== false;
+	// A temporary chat is never given the profiles or the clothing tracker; characters
+	// attached to one are only used as references by scene video.
+	$: temporary = !!chatId?.startsWith('local:') || (!chatId && !!$temporaryChatEnabled);
 	const isOutfit = (c: VideoCharacter) => (c.kind ?? 'character') === 'outfit';
 	// Work mode leaves private characters out of the picker, attached or not.
 	$: visibleLibrary = $settings?.hidePrivate ? library.filter((c) => !c.private) : library;
@@ -305,7 +313,13 @@
 			'Attached profiles reinforce the AI personality on every reply and guide reference video scenes.'
 		)}
 	</div>
-	{#if !chatId && $pendingChatCharacterIds.length > 0}
+	{#if temporary}
+		<div class="text-[11px] text-gray-500">
+			{$i18n.t(
+				'In a temporary chat, profiles guide reference video but are not applied to replies.'
+			)}
+		</div>
+	{:else if !chatId && $pendingChatCharacterIds.length > 0}
 		<div class="text-[11px] text-gray-500">
 			{$i18n.t('Applied as soon as you send the first message.')}
 		</div>
@@ -393,7 +407,8 @@
 						{/each}
 					</select>
 				{/if}
-				{#if isAttached && (character.kind ?? 'character') === 'character'}
+				<!-- Only once the chat exists: text typed before that had nowhere to be saved. -->
+				{#if isAttached && (character.kind ?? 'character') === 'character' && chatId}
 					<!-- Several lines tall: a chosen outfit is written out here in full. -->
 					<textarea
 						class="-mt-1 w-full resize-y rounded-b-lg border border-t-0 border-gray-100 bg-transparent px-2 py-1 text-[11px] outline-none focus:border-gray-400 dark:border-gray-850"
@@ -429,7 +444,7 @@
 		</label>
 		<button
 			class="w-full rounded-lg border border-gray-200 px-2 py-1.5 text-[11px] font-medium hover:bg-gray-50 disabled:opacity-40 dark:border-gray-700 dark:hover:bg-gray-850"
-			disabled={refreshingStates || !chatId}
+			disabled={refreshingStates || !chatId || temporary}
 			on:click={refreshStates}
 		>
 			{refreshingStates
