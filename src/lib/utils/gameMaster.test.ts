@@ -669,6 +669,21 @@ describe('createStatusGate', () => {
 		expect(gate.finish(second)).toBe(true);
 	});
 
+	it('does not let an older read replace the answer to a newer one', () => {
+		const gate = createStatusGate();
+		gate.reset('a');
+		const first = gate.read();
+		const second = gate.read();
+		expect(gate.finish(second)).toBe(true);
+		expect(gate.finish(first)).toBe(false);
+		// A read that fails after a newer one worked is no reason to report an error.
+		const third = gate.read();
+		const fourth = gate.read();
+		expect(gate.finish(fourth)).toBe(true);
+		expect(gate.finish(third)).toBe(false);
+		expect(gate.finish(gate.read())).toBe(true);
+	});
+
 	it('drops a read that was sent before the panel moved to another chat', () => {
 		const gate = createStatusGate();
 		gate.reset('a');

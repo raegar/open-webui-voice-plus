@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getContext } from 'svelte';
+	import { getContext, onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
 	import { toast } from 'svelte-sonner';
 
@@ -38,6 +38,12 @@
 		revealed = false;
 		if (pollTimer) clearTimeout(pollTimer);
 	}
+	// Another chat's plan is another story's spoilers: it goes the moment the chat does.
+	let statusFor: string | null = null;
+	$: if (chatId !== statusFor) {
+		statusFor = chatId;
+		status = null;
+	}
 	$: if (show && chatId) void load();
 	// Opening loads the plan anyway, so a pass made while this was closed is not news.
 	$: if ($gameMasterVersion !== seenVersion) {
@@ -54,31 +60,44 @@
 
 	const load = async () => {
 		if (!chatId || chatId.startsWith('local:')) return;
+		const forChat = chatId;
 		loading = !status;
 		try {
-			status = await getGameMaster(localStorage.token, chatId);
+			const next = await getGameMaster(localStorage.token, forChat);
+			// An answer for a chat that is no longer open is not this chat's plan, and the
+			// load that the change of chat started is the one that ends "Loading".
+			if (forChat !== chatId) return;
+			status = next;
 		} catch (error) {
+			if (forChat !== chatId) return;
 			toast.error(apiErrorText(error));
-		} finally {
-			loading = false;
 		}
+		loading = false;
 		if (pollTimer) clearTimeout(pollTimer);
 		if (show && status?.running) pollTimer = setTimeout(() => void load(), POLL_MS);
 	};
 
 	const planArc = async () => {
 		if (!chatId) return;
+		const forChat = chatId;
 		planning = true;
 		try {
-			status = await planGameMasterArc(localStorage.token, chatId);
-			if (pollTimer) clearTimeout(pollTimer);
-			pollTimer = setTimeout(() => void load(), POLL_MS);
+			const next = await planGameMasterArc(localStorage.token, forChat);
+			if (forChat === chatId) {
+				status = next;
+				if (pollTimer) clearTimeout(pollTimer);
+				pollTimer = setTimeout(() => void load(), POLL_MS);
+			}
 		} catch (error) {
 			toast.error(apiErrorText(error));
 		} finally {
 			planning = false;
 		}
 	};
+
+	onDestroy(() => {
+		if (pollTimer) clearTimeout(pollTimer);
+	});
 
 	const close = () => gameMasterPlanOpen.set(false);
 	const when = (ms: number) => new Date(ms).toLocaleString();

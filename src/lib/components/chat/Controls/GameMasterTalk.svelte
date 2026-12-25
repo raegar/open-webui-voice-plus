@@ -15,7 +15,7 @@
 
 	export let chatId: string;
 	export let talk: GameMasterTalk[] = [];
-	export let onStatus: (status: GameMasterStatus) => void = () => {};
+	export let onStatus: (status: GameMasterStatus, forChat: string) => void = () => {};
 
 	let draft = '';
 	let sending: string | null = null;
@@ -63,12 +63,14 @@
 			if (fromChatBox) draft = draft.trim() ? `${draft}\n${message}` : message;
 			return;
 		}
+		// The answer can take a while, and the panel may be on another chat by then.
+		const forChat = chatId;
 		sending = message;
 		draft = '';
 		await scrollDown();
 		try {
-			const result = await talkToGameMaster(localStorage.token, chatId, message);
-			onStatus(result.status);
+			const result = await talkToGameMaster(localStorage.token, forChat, message);
+			onStatus(result.status, forChat);
 		} catch (error) {
 			toast.error(apiErrorText(error));
 			// Give the words back rather than losing them, ahead of anything typed since.

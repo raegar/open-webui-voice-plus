@@ -43,15 +43,21 @@
 	$: if (!show) loadedFor = '';
 
 	const load = async (id: string, scrollTo: string) => {
+		const request = `${id}:${scrollTo}`;
 		loading = true;
 		try {
+			const journal = await getGameMasterJournal(localStorage.token, id, 300);
+			// Closed, or opened for another chat or entry, since this was asked for.
+			if (loadedFor !== request) return;
 			// The API returns newest first; the transcript reads as a story, oldest first.
-			entries = (await getGameMasterJournal(localStorage.token, id, 300)).reverse();
+			entries = journal.reverse();
 		} catch (error) {
+			if (loadedFor !== request) return;
+			// Not the passes that were here before: they may be another chat's.
+			entries = [];
 			toast.error(apiErrorText(error));
-		} finally {
-			loading = false;
 		}
+		loading = false;
 		if (scrollTo) {
 			await tick();
 			document.getElementById(`gm-entry-${scrollTo}`)?.scrollIntoView({ block: 'start' });
@@ -106,7 +112,8 @@
 								#{index + 1} · {$i18n.t(KIND_LABELS[entry.kind] ?? entry.kind)}
 							</span>
 							<span>{when(entry.created_at)}</span>
-							{#if entry.tokens}<span>· {entry.tokens.toLocaleString()} tokens</span>{/if}
+							{#if entry.tokens}<span>· {entry.tokens.toLocaleString()} {$i18n.t('tokens')}</span
+								>{/if}
 							{#if entry.duration_ms}<span>· {(entry.duration_ms / 1000).toFixed(1)}s</span>{/if}
 						</div>
 						{#if entry.kind !== 'table_talk' && snippet(entry.message_id)}

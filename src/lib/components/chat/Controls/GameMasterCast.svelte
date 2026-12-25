@@ -21,7 +21,7 @@
 	export let portraits: GameMasterPortrait[] = [];
 	export let characters: { name: string; kind?: string }[] = [];
 	export let canDraw = false;
-	export let onStatus: (status: GameMasterStatus) => void = () => {};
+	export let onStatus: (status: GameMasterStatus, forChat: string) => void = () => {};
 
 	const STATUS_LABELS: Record<string, string> = {
 		entering: 'Arriving next reply',
@@ -50,9 +50,14 @@
 	let direction = '';
 
 	const draw = async (npc: any) => {
+		// The panel may be on another chat by the time the answer comes.
+		const forChat = chatId;
 		drawing = npc.id;
 		try {
-			onStatus(await regenerateNpcPortrait(localStorage.token, chatId, npc.id, direction.trim()));
+			onStatus(
+				await regenerateNpcPortrait(localStorage.token, forChat, npc.id, direction.trim()),
+				forChat
+			);
 			redrawing = '';
 			direction = '';
 		} catch (error) {
@@ -85,11 +90,12 @@
 			toast.error($i18n.t('That image is over 25 MB.'));
 			return;
 		}
+		const forChat = chatId;
 		uploading = npc.id;
 		try {
 			const uploaded = await uploadFile(localStorage.token, file);
 			if (!uploaded?.id) throw new Error('Upload failed');
-			onStatus(await uploadNpcPortrait(localStorage.token, chatId, npc.id, uploaded.id));
+			onStatus(await uploadNpcPortrait(localStorage.token, forChat, npc.id, uploaded.id), forChat);
 			redrawing = '';
 		} catch (error) {
 			toast.error(apiErrorText(error));

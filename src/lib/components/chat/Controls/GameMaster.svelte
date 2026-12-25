@@ -31,7 +31,12 @@
 		user
 	} from '$lib/stores';
 	import { apiErrorText } from '$lib/utils/apiError';
-	import { GM_AGENDA_MAX, isDrawing, milestoneProgress } from '$lib/utils/gameMaster';
+	import {
+		GM_AGENDA_MAX,
+		createStatusGate,
+		isDrawing,
+		milestoneProgress
+	} from '$lib/utils/gameMaster';
 	import GameMasterCast from './GameMasterCast.svelte';
 	import GameMasterTalk from './GameMasterTalk.svelte';
 
@@ -42,6 +47,11 @@
 	const POLL_MS = 3000;
 
 	let status: GameMasterStatus | null = null;
+	// Answers come back out of order (polls, saves, a change of chat); the gate says
+	// which of them may be shown.
+	const gate = createStatusGate();
+	// Why the status could not be read, for the line that offers to try again.
+	let loadError = '';
 	let characters: VideoCharacter[] = [];
 	let loadedChatId: string | null | undefined = undefined;
 	// Passes made before this panel opened are in the first load already.
@@ -91,13 +101,17 @@
 	$: people = characters.filter((c) => (c.kind ?? 'character') === 'character');
 
 	const loadCharacters = async () => {
+		const forChat = chatId;
 		try {
+			let loaded: VideoCharacter[];
 			if (hasChat && chatId) {
-				characters = await getChatVideoCharacters(localStorage.token, chatId);
+				loaded = await getChatVideoCharacters(localStorage.token, chatId);
 			} else {
 				const library = await getVideoCharacterLibrary(localStorage.token);
-				characters = library.filter((c) => $pendingChatCharacterIds.includes(c.id));
+				loaded = library.filter((c) => $pendingChatCharacterIds.includes(c.id));
 			}
+			// An answer for a chat the panel has left is not this chat's cast.
+			if (forChat === chatId) characters = loaded;
 		} catch (error) {
 			console.error(error);
 		}
@@ -140,17 +154,29 @@
 			return;
 		}
 		const forChat = chatId;
+		const token = gate.read();
 		try {
-			adopt(await getGameMaster(localStorage.token, forChat), forChat);
-			if (!editingAgenda) agenda = status?.config?.agenda ?? '';
+			const next = await getGameMaster(localStorage.token, forChat);
+			if (gate.finish(token)) {
+				adopt(next, forChat);
+				loadError = '';
+				if (!editingAgenda) agenda = next.config?.agenda ?? '';
+			}
 		} catch (error) {
 			console.error(error);
+			if (gate.finish(token)) loadError = apiErrorText(error);
 		}
-		schedulePoll();
+		// Also after an answer that was not used: the run of polls must not end on it.
+		if (forChat === chatId) schedulePoll();
 	};
 
 	$: if (chatId !== loadedChatId) {
 		loadedChatId = chatId;
+		// Nothing of the last chat may be shown, or acted on, under this one.
+		gate.reset(chatId ?? null);
+		status = null;
+		characters = [];
+		loadError = '';
 		// An agenda left unsaved in the last chat does not belong in this one.
 		editingAgenda = false;
 		agendaUnsaved = false;
@@ -211,15 +237,21 @@
 			return true;
 		}
 		const forChat = chatId;
+		const token = gate.write();
 		saving = true;
 		try {
-			adopt(await updateGameMaster(localStorage.token, forChat, changes), forChat);
-			schedulePoll();
+			const next = await updateGameMaster(localStorage.token, forChat, changes);
+			if (gate.finish(token)) {
+				adopt(next, forChat);
+				schedulePoll();
+			}
 			return true;
 		} catch (error) {
 			toast.error(apiErrorText(error));
-			await refresh();
-			formKey += 1;
+			if (gate.finish(token)) {
+				await refresh();
+				formKey += 1;
+			}
 			return false;
 		} finally {
 			saving = false;
@@ -227,6 +259,7 @@
 	};
 
 	const saveAgenda = async () => {
+		const forChat = chatId;
 		const saved = hasChat ? (status?.config?.agenda ?? '') : (pending?.agenda ?? '');
 		if (agenda === saved) {
 			editingAgenda = false;
@@ -245,7 +278,10 @@
 			);
 			return;
 		}
-		if (await change({ agenda })) {
+		const wasSaved = await change({ agenda });
+		// The panel moved to another chat meanwhile: its box is not this agenda's.
+		if (forChat !== chatId) return;
+		if (wasSaved) {
 			agendaUnsaved = false;
 			// Back in the box already: the next blur saves what is typed now.
 			if (!agendaFocused) editingAgenda = false;
@@ -257,34 +293,44 @@
 	const consult = async () => {
 		if (!chatId) return;
 		const forChat = chatId;
+		const token = gate.write();
 		consulting = true;
 		try {
-			adopt(await consultGameMaster(localStorage.token, forChat), forChat);
-			schedulePoll();
+			const next = await consultGameMaster(localStorage.token, forChat);
+			if (gate.finish(token)) adopt(next, forChat);
 		} catch (error) {
+			gate.finish(token);
 			toast.error(apiErrorText(error));
 		} finally {
 			consulting = false;
+			if (forChat === chatId) schedulePoll();
 		}
 	};
 
 	const reroll = async () => {
 		if (!chatId) return;
 		const forChat = chatId;
+		const token = gate.write();
 		rerolling = true;
 		try {
-			adopt(await rerollGameMaster(localStorage.token, forChat), forChat);
-			schedulePoll();
+			const next = await rerollGameMaster(localStorage.token, forChat);
+			if (gate.finish(token)) adopt(next, forChat);
 		} catch (error) {
+			gate.finish(token);
 			toast.error(apiErrorText(error));
 		} finally {
 			rerolling = false;
+			if (forChat === chatId) schedulePoll();
 		}
 	};
 
-	const setStatus = (next: GameMasterStatus) => {
-		if (!chatId) return;
-		adopt(next, chatId);
+	// From the table talk and the cast, which make their own requests and say which
+	// chat they made them for: an answer can take long enough for the chat to change.
+	const setStatus = (next: GameMasterStatus, forChat: string) => {
+		if (forChat !== chatId) return;
+		// A change like any other: a poll in flight may be from before it.
+		gate.finish(gate.write());
+		adopt(next, forChat);
 		schedulePoll();
 	};
 
@@ -292,21 +338,28 @@
 		const seconds = Math.max(0, Math.round((Date.now() - ms) / 1000));
 		if (seconds < 60) return $i18n.t('just now');
 		const minutes = Math.round(seconds / 60);
-		if (minutes < 60) return `${minutes} min ago`;
+		if (minutes < 60) return $i18n.t('{{minutes}} min ago', { minutes });
 		const hours = Math.round(minutes / 60);
-		if (hours < 48) return `${hours} h ago`;
+		if (hours < 48) return $i18n.t('{{hours}} h ago', { hours });
 		return new Date(ms).toLocaleDateString();
 	};
 </script>
 
 <div class="flex flex-col gap-2 text-xs">
+	{#if hasChat && loadError}
+		<div class="text-red-600 dark:text-red-400">
+			{$i18n.t('Could not load the Game Master for this chat.')}
+			({loadError})
+			<button class="underline" on:click={() => refresh()}>{$i18n.t('Retry')}</button>
+		</div>
+	{/if}
 	{#key formKey}
 		<label class="flex items-center gap-2 py-0.5">
 			<input
 				type="checkbox"
 				class="size-3.5 accent-gray-700"
 				checked={enabled}
-				disabled={saving}
+				disabled={saving || (hasChat && (!status || !!loadError))}
 				on:change={(e) => change({ enabled: e.currentTarget.checked })}
 			/>
 			<span>{$i18n.t('Game Master')}</span>
@@ -569,7 +622,10 @@
 			<hr class="border-gray-50 dark:border-gray-700/10" />
 			<div class="font-medium">{$i18n.t('Table talk')}</div>
 			{#if chatId}
-				<GameMasterTalk {chatId} talk={status?.talk ?? []} onStatus={setStatus} />
+				<!-- Keyed, so a draft or a wait for an answer does not follow to another chat. -->
+				{#key chatId}
+					<GameMasterTalk {chatId} talk={status?.talk ?? []} onStatus={setStatus} />
+				{/key}
 			{/if}
 
 			<hr class="border-gray-50 dark:border-gray-700/10" />
@@ -580,14 +636,16 @@
 					>{/if}
 			</div>
 			{#if chatId}
-				<GameMasterCast
-					{chatId}
-					state={current?.state ?? null}
-					portraits={status?.portraits ?? []}
-					{characters}
-					{canDraw}
-					onStatus={setStatus}
-				/>
+				{#key chatId}
+					<GameMasterCast
+						{chatId}
+						state={current?.state ?? null}
+						portraits={status?.portraits ?? []}
+						{characters}
+						{canDraw}
+						onStatus={setStatus}
+					/>
+				{/key}
 			{/if}
 		{:else}
 			<button

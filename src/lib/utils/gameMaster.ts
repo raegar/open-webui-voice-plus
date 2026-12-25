@@ -384,30 +384,35 @@ export const readTalkRequest = (
 	return null;
 };
 
-export type StatusToken = { chat: string | null; epoch: number; write: boolean };
+export type StatusToken = { chat: string | null; epoch: number; order: number; write: boolean };
 
 /**
  * Decides which finished request may replace the Game Master status on screen.
  *
  * The panel polls while the GM works, and the player can change a setting or switch chat
  * at any moment, so answers arrive out of order. A read (a poll or refresh) counts only
- * if nothing changed since it was sent. A change always counts for its own chat, and
- * drops every read that was in flight while it ran, since such a read may describe the
- * state from before the change. Nothing counts for a chat the panel has left.
+ * if nothing changed since it was sent, and never over the answer to a request sent
+ * after it. A change always counts for its own chat, and drops every read that was in
+ * flight while it ran, since such a read may describe the state from before the change.
+ * Nothing counts for a chat the panel has left.
  */
 export const createStatusGate = () => {
 	let chat: string | null = null;
+	// Moves on whenever the truth may have changed: a change of chat, a change begun or ended.
 	let epoch = 0;
+	let sent = 0;
+	// The latest-sent request whose answer is on screen.
+	let shown = 0;
 	return {
 		/** The panel moved to another chat: everything in flight is stale. */
 		reset(next: string | null) {
 			chat = next;
 			epoch += 1;
 		},
-		read: (): StatusToken => ({ chat, epoch, write: false }),
+		read: (): StatusToken => ({ chat, epoch, order: ++sent, write: false }),
 		write(): StatusToken {
 			epoch += 1;
-			return { chat, epoch, write: true };
+			return { chat, epoch, order: ++sent, write: true };
 		},
 		/** Call once when the request ends, whether it worked or not. True: use its answer. */
 		finish(token: StatusToken): boolean {
@@ -415,7 +420,9 @@ export const createStatusGate = () => {
 			// not drop the reads of the chat now on screen.
 			if (token.chat !== chat) return false;
 			if (token.write) epoch += 1;
-			return token.write || token.epoch === epoch;
+			const use = token.write || (token.epoch === epoch && token.order > shown);
+			if (use) shown = Math.max(shown, token.order);
+			return use;
 		}
 	};
 };
