@@ -6,7 +6,24 @@ type ReadingPosition = {
 	top: number;
 };
 
-const wordsIn = (text: string) => [...text.matchAll(/[\p{L}\p{N}]+/gu)];
+export const wordsIn = (text: string) => [...text.matchAll(/[\p{L}\p{N}]+/gu)];
+
+/**
+ * Where the run `words` now starts in `current`: of the places it occurs, the one nearest
+ * `wordIndex` (where it was), the earlier one on a tie. -1 when it no longer occurs.
+ */
+export const findWordRun = (current: string[], words: string[], wordIndex: number) => {
+	let bestIndex = -1;
+	for (let index = 0; index <= current.length - words.length; index++) {
+		if (
+			words.every((word, offset) => current[index + offset] === word) &&
+			(bestIndex === -1 || Math.abs(index - wordIndex) < Math.abs(bestIndex - wordIndex))
+		) {
+			bestIndex = index;
+		}
+	}
+	return bestIndex;
+};
 
 const textNodesIn = (element: HTMLElement) =>
 	element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -76,15 +93,11 @@ export const restoreReadingPosition = (position: ReadingPosition | null) => {
 	const { container, paragraph, words, wordIndex, top } = position;
 	if (!container.isConnected || !paragraph.isConnected || !words.length) return;
 	const current = wordsIn(paragraph.textContent ?? '');
-	let bestIndex = -1;
-	for (let index = 0; index <= current.length - words.length; index++) {
-		if (
-			words.every((word, offset) => current[index + offset][0] === word) &&
-			(bestIndex === -1 || Math.abs(index - wordIndex) < Math.abs(bestIndex - wordIndex))
-		) {
-			bestIndex = index;
-		}
-	}
+	const bestIndex = findWordRun(
+		current.map((match) => match[0]),
+		words,
+		wordIndex
+	);
 	if (bestIndex === -1) return;
 	const currentTop = wordTop(paragraph, current[bestIndex].index!);
 	if (currentTop !== null && Math.abs(currentTop - top) > 0.5) {
