@@ -7,10 +7,10 @@ This repository is the deployable custom Open WebUI fork. The current feature se
 ## Current state
 
 - Repository: `C:\\AI\\open-webui-voice-plus`
-- Branch: `scheduled-tasks` (ahead of `origin/scheduled-tasks` by 8 commits at handover)
+- Branch: `main`, pushed to `origin` (a public GitHub repository: scan for secrets and real character data before every push).
 - Live UI: `http://127.0.0.1:3000`
 - Live container: `open-webui`, image `open-webui-voice-plus:latest`, port `3000:8080`, restart policy `always`, health status healthy.
-- Container mounts: named volume `open-webui` → `/app/backend/data` (user data), and bind `E:/Development/productivity/sweet-mail-biscuits` → `/app/sweetmail`.
+- Container mounts: named volume `open-webui` → `/app/backend/data` (user data), bind `E:/Development/productivity/sweet-mail-biscuits` → `/app/sweetmail`, and bind `C:/AI/persistent-ai-memory/.ai_memory` → `/app/ai_memory` (the memory pipeline's database, read by the Memories page).
 - Storage: the `D:` drive was failing with write errors and the development tree was migrated to `E:`. Stale copies still exist on `D:`, so never point a mount, script, or config at a `D:` path. The repository itself remains on `C:`; there is no `E:\\AI`.
 - ComfyUI/MiniMax-H3: host `http://127.0.0.1:8188`; from Docker use `http://host.docker.internal:8188`.
 - Do not put secrets in this document. The live container has a `WEBUI_SECRET_KEY` and other existing environment values; preserve them by inspecting the current container during deployment.
@@ -262,16 +262,19 @@ Nano-GPT (`https://nano-gpt.com/api/v1`) was added on 2026-11-10 as a fallback f
 
 ## Verification commands
 
-Run from `C:\\AI\\open-webui-voice-plus`:
+Run from `C:\\AI\\open-webui-voice-plus` in Git Bash. The repository's `.venv` cannot run the backend tests (it has no FastAPI); they run in a throwaway container made from the image, with no volumes and no network.
 
-```powershell
-$env:PYTHONPATH = 'backend'
-.venv\Scripts\python.exe -m pytest backend/open_webui/test/utils/test_videos_comfyui.py -q
-.venv\Scripts\python.exe -m compileall backend/open_webui/routers/videos.py backend/open_webui/utils/videos/comfyui.py
-npx prettier --write 'src/routes/(app)/video/+page.svelte' src/lib/apis/videos/index.ts
-npm run build
-docker build --pull=false -t open-webui-voice-plus:latest .
+```sh
+sh scripts/verify.sh                                  # the checkout: assembly check, vitest, backend tests
+sh scripts/verify.sh --image open-webui-voice-plus:candidate   # also boots a built image
+sh scripts/test_backend.sh test_scheduler_run.py -k error      # backend tests; extra arguments go to pytest
+npx vitest run src/lib/utils                          # frontend unit tests
+node scripts/dev/compile_svelte.mjs "src/routes/(app)/video/+page.svelte"   # does one Svelte file compile
+sh scripts/dev_instance.sh start                      # a second app on 127.0.0.1:3111 with a fake model
+sh scripts/dev_instance.sh stop
 ```
+
+The throwaway instance (`scripts/dev_instance.sh`) runs with `WEBUI_AUTH=false`, an empty database and `scripts/dev/mock_llm.py` as its only model provider (`mock-echo` answers `ECHO: <your message>`). Use it, not the live instance, to try a UI change: it needs no login, spends no API credit and touches no real chat. `sh scripts/dev_instance.sh requests` prints what the fake provider received.
 
 `npm run check` currently reports many unrelated pre-existing diagnostics in files such as RichTextInput and Sidebar; use the targeted Svelte check/output for Video Studio when needed. The Docker build is the important release verification and can take about 1–2 minutes because the base build downloads Pyodide assets.
 
@@ -289,10 +292,27 @@ The authenticated history smoke test should verify that `/api/v1/videos/history`
 
 **Use `docker compose up -d`.** `docker-compose.yaml` is the source of truth: it pins the image, the external `open-webui` volume, the `E:` bind, the restart policy, and the environment including `WEBUI_SECRET_KEY` and `COMFYUI_VIDEO_TIMEOUT`.
 
+```sh
+sh scripts/deploy.sh --dry-run    # prints the plan, changes nothing
+sh scripts/deploy.sh
+```
+
+`scripts/deploy.sh` tags the running image `open-webui-voice-plus:rollback-<date>-<time>`, builds `:candidate`, runs `scripts/verify.sh --image` on it, waits for ComfyUI's queue to be empty (a redeploy drops video jobs in flight), tags the candidate `:latest`, runs `docker compose up -d`, waits for the health check, and puts the rollback image back if the new one is not healthy. Exit 0 means deployed, 1 means not deployed or rolled back with the old version running, 2 means the rollback failed too. It keeps the five newest `rollback-*` tags. The manual equivalent is:
+
 ```powershell
 docker build --pull=false -t open-webui-voice-plus:latest .
 docker compose up -d
 ```
+
+### How the image is assembled
+
+The image is upstream Open WebUI 0.8.12, pinned by digest in the `Dockerfile` (`BASE_IMAGE`, `UPSTREAM_REV`), with the frontend rebuilt from `src/` and the backend changed by two scripts:
+
+- `scripts/overlay_backend.py` installs every file under `backend/open_webui/utils/`, `models/` and `routers/` that upstream does not have, plus the upstream files named in its `REPLACED` list (`utils/middleware.py`, `routers/auths.py` and others). **A new fork module needs no Dockerfile line. An edit to any other upstream backend file in this checkout (`main.py`, `config.py`, `utils/filter.py`, `utils/models.py`, `routers/pipelines.py`) is not live** unless it is added to `REPLACED` or made as a patch.
+- `scripts/patch_upstream.py` edits upstream's `main.py` and `config.py` in place. Each edit needs an anchor line that occurs exactly once, or the build stops. A new router is one line in its `ROUTERS` table.
+- `scripts/check_image.py` is the last build step: the build fails if a patched line is missing, an import between fork and upstream code names something that does not exist, `open_webui.main` does not import, or a fork router is not registered.
+
+`scripts/check_assembly.sh` checks the same things on the host without Docker. To move to a newer upstream base, change both `Dockerfile` args, then run `scripts/check_assembly.sh --write-upstream-list` and `--write-expected`. Upstream is far ahead (0.14.x) and a move is a port, not a merge: the replaced files descend from 0.8.2 to 0.8.10 and there is a one-way chat migration at 0.13.5.
 
 **`docker compose up -d` consumes a container you renamed for rollback.** The safety pattern in the legacy procedure below — rename `open-webui` to `open-webui-rollback` before starting the replacement — does not survive a compose deploy. Compose matches containers by its own project/service labels rather than by name, so it finds the renamed container, reports `Container open-webui-rollback Recreated`, removes it, and creates the new `open-webui`. The rollback is gone before the replacement is proven. Building `:latest` also overwrites the previous image tag, so the old image is no longer addressable either, and rolling back means checking out the previous commit and rebuilding.
 
@@ -383,6 +403,20 @@ docker rm open-webui-rollback
 ```
 
 Never use `docker rm -v` here: the `open-webui` volume contains user data. Plain `docker rm` never touches a named volume, so replacing a just-created container in place is safe. If the new container fails, stop/remove only the failed replacement, rename `open-webui-rollback` back to `open-webui`, restore its restart policy, and start it. Confirm the exact container and mounts with `docker inspect` before any destructive operation.
+
+## Changes on 2026-12-25
+
+A review of the fork's own code, fixed in small tested commits (`git log 30269ec3e..5205dd12f`). Where each area's logic now lives:
+
+- **Work mode and private chats.** The decisions are pure functions in `src/lib/utils/workMode.ts` (`withoutHidden`, `shouldAnnounce`, `applyPrivateChange`, `refreshDue`); `privacy.ts` holds the store and requests. The root layout asks `shouldAnnounce` before any sound, toast or notification. A private mark reaches the user's other pages as a `chat:private` socket event from `routers/privacy.py`; pages also reload the ids on reconnect and on becoming visible. Still open: the first load fails open if `GET /privacy/chats` fails.
+- **Background task prompts and memory.** Task requests (titles, tags, follow-ups, image prompts) go through `run_task_inlet()` in `routers/tasks.py`, which sends an empty filter selection, so the memory pipeline never sees them. `middleware.py` strips `filter_ids` and `terminal_id` after the inlet stages so providers never receive them, and no longer logs chat text.
+- **Chat image and video status.** `deferred_media_enabled()` decides both the "Requesting image/video" status and whether generation runs; failures show the backend's reason (`image_failure_status()`, `end_media_status()`). Still open: if title or tag generation raises, generation does not run and the status is left spinning.
+- **Scheduled jobs.** A run saves its prompt and a reply placeholder linked both ways into the chat's message tree (`utils/incoming_messages.py`: `append_exchange`, `settle_reply`, `usable_leaf_id`, `heal_chain`), calls the model with a 30-minute limit, writes the answer or the error onto the reply, then emits `chat:message:incoming`. Runs are serial per chat and a job never runs twice at once. Form rules are in `utils/schedule_rules.py` (`clean_job_fields` refuses with a 400 and a sentence; `runs_on` decides firing days and is deliberately more lenient). `POST /scheduled-jobs/{id}/enabled` toggles without re-checking the other fields.
+- **Video Studio.** Pure logic is in tested modules under `src/lib/utils/videoStudio/` (queue following, clip mode, job ids, sent briefs, prompt-model persistence, reference sheet) and `voiceCasting.ts` (voice pruning no longer deletes dialogue). In the page, `sceneCharacters` and `sceneVoices` are derived from `sceneRoster` and the attached pictures and must never be assigned; they are used only in reference mode, through `sheetInUse` and `voicesInUse`.
+- **Voice mode (call screen v1.3.1).** The Whisper noise filter is `src/lib/utils/whisperHallucination.ts` with tables of sentences that must pass and noise that must be dropped; change the tables with the rule. The playback loop's decision is `nextSpeechStep` in `src/lib/utils/speechQueue.ts`. The overlay guards itself with `active()`, pauses the recorder while muted and releases its wake lock on close. Not tried with a microphone: mute mid-utterance on iPhone Safari. Still open: a recorder can be orphaned after a manual send; an interrupt while the next sentence is being fetched does not cancel the queue; `Chat.svelte` sends no `chat:finish` for a failed or cancelled reply.
+- **Interface text.** `src/lib/i18n/keys.test.ts` fails when a literal `i18n.t('...')` key would be cut by i18next (a single word ending in `:`, or a `.` before any space).
+
+The audit behind this found more than was fixed. Not started: video and Game Master backends, images router, memories page and store, the characters and Game Master panels, chat rendering performance, and the README.
 
 ## Known limitations and next work
 
