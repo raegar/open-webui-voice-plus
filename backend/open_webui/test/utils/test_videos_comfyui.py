@@ -124,7 +124,7 @@ def test_find_video_output_uses_extension_not_bucket_name():
     assert find_video_output(entry)["filename"] == "clip.mp4"
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_client_queues_text_workflow_polls_and_downloads_video():
     async def no_sleep(_):
         return None
@@ -151,7 +151,7 @@ async def test_client_queues_text_workflow_polls_and_downloads_video():
     assert not any("/upload/image" in call[1] for call in session.calls)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_client_uploads_and_wires_first_and_last_frames():
     async def no_sleep(_):
         return None
@@ -180,7 +180,7 @@ async def test_client_uploads_and_wires_first_and_last_frames():
     assert uploads[0][2]["files"]["image"][2] == "image/png"
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_client_uploads_and_wires_reference_images():
     async def no_sleep(_):
         return None
