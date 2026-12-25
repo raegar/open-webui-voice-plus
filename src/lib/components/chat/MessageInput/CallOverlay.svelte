@@ -28,6 +28,7 @@
 	export let generatedImageUrl: string | null = null;
 
 	let wakeLock = null;
+	let destroyed = false;       // set first thing in onDestroy; late callbacks check it
 	let model = null;
 	let loading = false;
 	let confirmed = false;
@@ -649,16 +650,31 @@
 		chatStreaming = false;
 	};
 
+	// The screen stays awake during a call. The browser drops the lock whenever the
+	// page is hidden, so it is asked for again when the page comes back, and it is
+	// given up when the call screen closes.
+	const acquireWakeLock = async () => {
+		if (destroyed || !('wakeLock' in navigator)) return;
+		if (wakeLock && wakeLock.released === false) return;
+		try {
+			const sentinel = await navigator.wakeLock.request('screen');
+			if (destroyed) { sentinel.release().catch(() => {}); return; }
+			wakeLock = sentinel;
+		} catch (err) {
+			// Refused, or the page is not visible. Voice mode works without it.
+		}
+	};
+
+	const onVisibilityChange = () => {
+		if (document.visibilityState === 'visible') { acquireWakeLock(); }
+	};
+
 	onMount(async () => {
-		const setWakeLock = async () => {
-			try { wakeLock = await navigator.wakeLock.request('screen'); } catch (err) { console.log(err); }
-			if (wakeLock) { wakeLock.addEventListener('release', () => { console.log('Wake Lock released'); }); }
-		};
 		if ('wakeLock' in navigator) {
-			await setWakeLock();
-			document.addEventListener('visibilitychange', async () => {
-				if (wakeLock !== null && document.visibilityState === 'visible') { await setWakeLock(); }
-			});
+			await acquireWakeLock();
+			// Closed while the request was pending: nothing below may start.
+			if (destroyed) return;
+			document.addEventListener('visibilitychange', onVisibilityChange);
 		}
 		model = $models.find((m) => m.id === modelId);
 		window.addEventListener('keydown', onPttKeyDown);
@@ -682,6 +698,10 @@
 	});
 
 	onDestroy(async () => {
+		destroyed = true;
+		document.removeEventListener('visibilitychange', onVisibilityChange);
+		try { wakeLock?.release().catch(() => {}); } catch (err) {}
+		wakeLock = null;
 		window.removeEventListener('keydown', onPttKeyDown);
 		window.removeEventListener('keyup', onPttKeyUp);
 		analyserGeneration++;
@@ -983,7 +1003,18 @@
 			{:else}
 				<Tooltip content={$i18n.t('Camera')}>
 					<button class="p-3 rounded-full" style="background:rgba(255,255,255,0.1);" type="button"
-						on:click={async () => { await navigator.mediaDevices.getUserMedia({ video: true }); startCamera(); }}>
+						on:click={async () => {
+							// Asks for camera permission. The probe stream is released once the
+							// camera view has its own, or the camera would stay on after closing it.
+							let probe = null;
+							try {
+								probe = await navigator.mediaDevices.getUserMedia({ video: true });
+							} catch (err) {
+								toast.error($i18n.t('Permission denied when accessing media devices'));
+								return;
+							}
+							try { await startCamera(); } finally { probe.getTracks().forEach((t) => t.stop()); }
+						}}>
 						<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="size-5 text-white">
 							<path stroke-linecap="round" stroke-linejoin="round" d="M6.827 6.175A2.31 2.31 0 0 1 5.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 0 0-1.134-.175 2.31 2.31 0 0 1-1.64-1.055l-.822-1.316a2.192 2.192 0 0 0-1.736-1.039 48.774 48.774 0 0 0-5.232 0 2.192 2.192 0 0 0-1.736 1.039l-.821 1.316Z"/>
 							<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 12.75a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0ZM18.75 10.5h.008v.008h-.008V10.5Z"/>
