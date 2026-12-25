@@ -1,4 +1,5 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { apiErrorText } from '$lib/utils/apiError';
 
 export type ScheduledJobForm = {
 	title: string;
@@ -19,177 +20,73 @@ export type ScheduledJob = ScheduledJobForm & {
 	updated_at: number;
 };
 
-/**
- * The sentence to show for a failed request. The backend answers a refused job with
- * `{ detail: "sentence" }` and a wrongly typed field with `{ detail: [{ msg }, ...] }`.
- */
-export const errorText = (err: unknown): string => {
-	const detail = (err as { detail?: unknown } | null)?.detail;
-	if (typeof detail === 'string' && detail.trim()) return detail;
-	if (Array.isArray(detail)) {
-		const parts = detail
-			.map((item) => (typeof item?.msg === 'string' ? item.msg : ''))
-			.filter((part) => part);
-		if (parts.length) return parts.join('; ');
+/** The sentence to show for a failed request. It lives in utils/apiError.ts now. */
+export const errorText = apiErrorText;
+
+// Every call goes through here. It always throws a sentence (a string): the page shows
+// what it catches in a toast as it is.
+const request = async <T>(
+	token: string,
+	path: string,
+	method: string = 'GET',
+	body?: unknown
+): Promise<T> => {
+	let res: Response;
+	try {
+		res = await fetch(`${WEBUI_API_BASE_URL}/scheduled-jobs${path}`, {
+			method,
+			headers: {
+				Accept: 'application/json',
+				'Content-Type': 'application/json',
+				authorization: `Bearer ${token}`
+			},
+			...(body !== undefined && { body: JSON.stringify(body) })
+		});
+	} catch (err) {
+		console.error(err);
+		throw 'Could not reach the server';
 	}
-	if (err instanceof Error && err.message) return err.message;
-	if (typeof err === 'string' && err) return err;
-	return 'The request failed';
+
+	// An error page from a proxy, or the answer of a server that is restarting, is not JSON.
+	let data: unknown = null;
+	let readable = true;
+	try {
+		data = await res.json();
+	} catch {
+		readable = false;
+	}
+	if (!res.ok) {
+		console.error(data);
+		throw apiErrorText(data, `The server answered ${res.status}`);
+	}
+	if (!readable) throw 'The server sent an answer the page could not read';
+	return data as T;
 };
 
-export const getScheduledJobs = async (token: string): Promise<ScheduledJob[]> => {
-	let error = null;
+export const getScheduledJobs = (token: string): Promise<ScheduledJob[]> => request(token, '/');
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/scheduled-jobs/`, {
-		method: 'GET',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = errorText(err);
-			console.error(err);
-			return null;
-		});
+export const createScheduledJob = (token: string, job: ScheduledJobForm): Promise<ScheduledJob> =>
+	request(token, '/', 'POST', job);
 
-	if (error) throw error;
-	return res;
-};
-
-export const createScheduledJob = async (token: string, job: ScheduledJobForm): Promise<ScheduledJob> => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/scheduled-jobs/`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify(job)
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = errorText(err);
-			console.error(err);
-			return null;
-		});
-
-	if (error) throw error;
-	return res;
-};
-
-export const updateScheduledJob = async (token: string, id: string, job: ScheduledJobForm): Promise<ScheduledJob> => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/scheduled-jobs/${id}`, {
-		method: 'PUT',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify(job)
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = errorText(err);
-			console.error(err);
-			return null;
-		});
-
-	if (error) throw error;
-	return res;
-};
+export const updateScheduledJob = (
+	token: string,
+	id: string,
+	job: ScheduledJobForm
+): Promise<ScheduledJob> => request(token, `/${id}`, 'PUT', job);
 
 export const deleteScheduledJob = async (token: string, id: string): Promise<boolean> => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/scheduled-jobs/${id}`, {
-		method: 'DELETE',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = errorText(err);
-			console.error(err);
-			return null;
-		});
-
-	if (error) throw error;
+	const res = await request<{ ok?: boolean } | null>(token, `/${id}`, 'DELETE');
 	return res?.ok ?? true;
 };
 
-export const setScheduledJobEnabled = async (
+export const setScheduledJobEnabled = (
 	token: string,
 	id: string,
 	enabled: boolean
-): Promise<ScheduledJob> => {
-	let error = null;
+): Promise<ScheduledJob> => request(token, `/${id}/enabled`, 'POST', { enabled });
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/scheduled-jobs/${id}/enabled`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: JSON.stringify({ enabled })
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = errorText(err);
-			console.error(err);
-			return null;
-		});
-
-	if (error) throw error;
-	return res;
-};
-
-export const runScheduledJob = async (token: string, id: string): Promise<void> => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/scheduled-jobs/${id}/run`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			authorization: `Bearer ${token}`
-		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = errorText(err);
-			console.error(err);
-			return null;
-		});
-
-	if (error) throw error;
-	return res;
-};
+/** Start a run now. Refused with "This job is already running" while one is under way. */
+export const runScheduledJob = (
+	token: string,
+	id: string
+): Promise<{ ok: boolean; message?: string }> => request(token, `/${id}/run`, 'POST');
