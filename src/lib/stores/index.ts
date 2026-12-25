@@ -86,8 +86,9 @@ export const gameMasterIndex = writable<{
 export const gameMasterTranscript = writable<{ entryId?: string } | null>(null);
 // Open the GM's whole current plan for the open chat.
 export const gameMasterPlanOpen = writable(false);
-// A "/gm ..." message from the chat box, for the Game Master panel to send.
-export const gameMasterTalkRequest = writable<string | null>(null);
+// A "/gm ..." message from the chat box, for the Game Master panel to send. It names
+// the chat it was typed in, so it is never delivered to another one.
+export const gameMasterTalkRequest = writable<{ chatId: string; text: string } | null>(null);
 // Bumped by the Game Master panel's Start the story button; Chat runs the opening.
 export const gameMasterStartRequest = writable(0);
 // True while the GM is planning a new chat's opening and the first reply is sent.

@@ -19,6 +19,7 @@
 	import {
 		chatId,
 		pendingChatCharacterIds,
+		characterStateVersion,
 		gameMasterVersion,
 		gameMasterIndex,
 		gameMasterTalkRequest,
@@ -1271,6 +1272,8 @@
 		await chatTitle.set('');
 		pendingChatCharacterIds.set([]);
 		pendingGameMaster.set(null);
+		// A "/gm" message nobody collected belongs to the chat being left.
+		gameMasterTalkRequest.set(null);
 		openedChatId = '';
 
 		history = {
@@ -2729,14 +2732,19 @@
 		}
 		try {
 			for (const characterId of pending) {
-				await attachVideoCharacter(localStorage.token, targetChatId, characterId);
+				try {
+					await attachVideoCharacter(localStorage.token, targetChatId, characterId);
+				} catch (error) {
+					// A failed attach must never block the message being sent, nor the
+					// characters picked after it.
+					console.error(error);
+					toast.error(`${error}`);
+				}
 			}
-		} catch (error) {
-			// A failed attach must never block the message being sent.
-			console.error(error);
-			toast.error(`${error}`);
 		} finally {
 			pendingChatCharacterIds.set([]);
+			// The panels read this chat's cast when it appeared, before these attaches.
+			characterStateVersion.update((n) => n + 1);
 		}
 	};
 
@@ -2817,7 +2825,7 @@
 		messageInput?.setText('');
 		prompt = '';
 		await showControls.set(true);
-		gameMasterTalkRequest.set(text.trim());
+		gameMasterTalkRequest.set({ chatId: id, text: text.trim() });
 		return true;
 	};
 
@@ -2828,6 +2836,9 @@
 		if (!pending || !targetChatId || targetChatId.startsWith('local:')) return;
 		try {
 			await updateGameMaster(localStorage.token, targetChatId, pending);
+			// The list of passes was read when the chat appeared, before this switched the
+			// GM on. Without a reload "/gm" is refused and replies carry no GM marker.
+			gameMasterVersion.update((n) => n + 1);
 		} catch (error) {
 			console.error(error);
 			toast.error(`${error}`);
