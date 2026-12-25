@@ -4,10 +4,13 @@ pictures and voices are read. Nothing here reaches ComfyUI."""
 import base64
 import time
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
+from open_webui.internal.db import get_db
+from open_webui.models.files import File, FileForm, Files
 from open_webui.routers import videos
 
 
@@ -22,14 +25,14 @@ def fake_request():
     )
 
 
+def video_meta(**generation):
+    """A generated clip's file metadata: the generation settings sit in meta.data."""
+    return {"content_type": "video/mp4", "data": {"prompt": "a clip", **generation}}
+
+
 def stored_video(file_id, created_at, **generation):
-    """A file row as the history reads it: the generation settings sit in meta.data."""
-    return SimpleNamespace(
-        id=file_id,
-        filename=f"{file_id}.mp4",
-        created_at=created_at,
-        meta={"content_type": "video/mp4", "data": {"prompt": "a clip", **generation}},
-    )
+    """A file row as the history reads it: (id, filename, meta, created_at)."""
+    return (file_id, f"{file_id}.mp4", video_meta(**generation), created_at)
 
 
 @pytest.mark.parametrize(
@@ -63,9 +66,7 @@ def test_history_reports_the_same_mode_a_finished_job_does(monkeypatch):
         stored_video("v-text", 1, mode="text"),
         stored_video("v-old", 0),
     ]
-    monkeypatch.setattr(
-        videos, "Files", SimpleNamespace(get_files_by_user_id=lambda user_id: rows)
-    )
+    monkeypatch.setattr(videos, "_iter_user_file_rows", lambda user_id: iter(rows))
     items = videos._get_video_history_items(fake_request(), FakeUser(), 50)
     assert [(item["id"], item["mode"]) for item in items] == [
         ("v-first", "image"),
@@ -77,6 +78,210 @@ def test_history_reports_the_same_mode_a_finished_job_does(monkeypatch):
     # The flags the studio also reads are unchanged.
     assert items[0]["has_first_frame"] is True and items[0]["has_last_frame"] is False
     assert items[2]["reference_image_count"] == 2
+
+
+def test_a_history_entry_carries_everything_the_studio_shows():
+    meta = video_meta(
+        mode="reference",
+        aspect_ratio="9:16",
+        megapixels=0.4,
+        duration=10,
+        seed=1234567890123,
+        style="handheld",
+        pov_subject="Alex",
+        generation_seconds=71.5,
+        chat_id="chat-1",
+        reference_image_count=2,
+    )
+    item = videos._history_item("v-1", "clip.mp4", meta, 1700000000, lambda i: f"/files/{i}")
+    assert item == {
+        "id": "v-1",
+        "url": "/files/v-1",
+        "filename": "clip.mp4",
+        "content_type": "video/mp4",
+        "prompt": "a clip",
+        "mode": "reference",
+        "aspect_ratio": "9:16",
+        "megapixels": 0.4,
+        "duration": 10,
+        # A string: the seed can be larger than a browser number holds exactly.
+        "seed": "1234567890123",
+        "style": "handheld",
+        "pov_subject": "Alex",
+        "generation_seconds": 71.5,
+        "chat_id": "chat-1",
+        "has_first_frame": False,
+        "has_last_frame": False,
+        "reference_image_count": 2,
+        "created_at": 1700000000,
+    }
+
+
+def test_a_clip_with_nothing_recorded_gets_the_defaults():
+    item = videos._history_item("v-1", "clip.mp4", video_meta(), None, lambda i: "/u")
+    assert (item["mode"], item["aspect_ratio"], item["megapixels"], item["duration"]) == (
+        "text",
+        "16:9",
+        0.2,
+        3,
+    )
+    assert (item["seed"], item["style"], item["pov_subject"]) == ("", "default", "")
+    assert item["generation_seconds"] is None and item["chat_id"] is None
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        None,
+        "not a dict",
+        {},
+        {"content_type": "image/png", "data": {"prompt": "a portrait"}},
+        {"content_type": "video/mp4"},
+        {"content_type": "video/mp4", "data": {"prompt": "   "}},
+        {"content_type": "video/mp4", "data": "not a dict"},
+        {"content_type": 7, "data": {"prompt": "a clip"}},
+    ],
+)
+def test_a_file_that_is_not_a_generated_video_is_left_out(meta):
+    def never(file_id):
+        raise AssertionError("no address is built for a file that is left out")
+
+    assert videos._history_item("f-1", "file", meta, 1, never) is None
+
+
+def test_the_type_recorded_with_the_generation_counts_too():
+    meta = {"data": {"prompt": "a clip", "content_type": "video/webm"}}
+    item = videos._history_item("v-1", "clip.webm", meta, 1, lambda i: "/u")
+    assert item["content_type"] == "video/webm"
+
+
+def test_a_chat_only_sees_its_own_clips():
+    meta = video_meta(chat_id="chat-1")
+    assert videos._history_item("v-1", "c.mp4", meta, 1, lambda i: "/u", "chat-1")
+    assert videos._history_item("v-1", "c.mp4", meta, 1, lambda i: "/u", "chat-2") is None
+    assert videos._history_item("v-1", "c.mp4", video_meta(), 1, lambda i: "/u", "chat-1") is None
+
+
+def test_history_stops_reading_once_it_has_enough(monkeypatch):
+    def rows(user_id):
+        yield stored_video("v-3", 3)
+        yield ("f-1", "notes.txt", {"content_type": "text/plain"}, 2)
+        yield stored_video("v-2", 2)
+        raise AssertionError("read past the clips that were asked for")
+
+    monkeypatch.setattr(videos, "_iter_user_file_rows", rows)
+    items = videos._get_video_history_items(fake_request(), FakeUser(), 2)
+    assert [(item["id"], item["url"]) for item in items] == [
+        ("v-3", "/files/v-3/content"),
+        ("v-2", "/files/v-2/content"),
+    ]
+
+
+def old_history(request, user, limit, chat_id=None):
+    """The history as it was before it stopped loading whole file rows."""
+    files = sorted(
+        Files.get_files_by_user_id(user.id),
+        key=lambda item: (item.created_at or 0, item.id),
+        reverse=True,
+    )
+    items = []
+    for file_item in files:
+        item = videos._history_item(
+            file_item.id,
+            file_item.filename,
+            file_item.meta,
+            file_item.created_at,
+            lambda file_id: str(request.app.url_path_for("get_file_content_by_id", id=file_id)),
+            chat_id,
+        )
+        if item is not None:
+            items.append(item)
+        if len(items) >= limit:
+            break
+    return items
+
+
+@pytest.fixture
+def user_with_files():
+    """A fresh user with clips and other files, several sharing one timestamp."""
+    user = SimpleNamespace(id=f"user-{uuid4()}", role="admin")
+    metas = [
+        video_meta(chat_id="chat-1", seed=1),
+        {"content_type": "text/plain", "name": "notes.txt"},
+        video_meta(chat_id="chat-2", seed=2, has_first_frame=True),
+        {"content_type": "image/png", "data": {"gm_portrait": {"name": "Marek"}}},
+        video_meta(chat_id="chat-1", seed=3, mode="reference", reference_image_count=1),
+        video_meta(seed=4),
+        video_meta(chat_id="chat-1", seed=5),
+    ]
+    ids = []
+    for index, meta in enumerate(metas):
+        file_id = f"{index}-{uuid4()}"
+        Files.insert_new_file(
+            user.id,
+            FileForm(
+                id=file_id,
+                filename=f"file-{index}",
+                path=f"/nowhere/{file_id}",
+                data={"content": "extracted text the history has no use for"},
+                meta=meta,
+            ),
+        )
+        ids.append(file_id)
+    # Three distinct times, each shared, so pages end in the middle of a second.
+    times = [300, 300, 300, 200, 200, 100, 100]
+    with get_db() as db:
+        for file_id, created_at in zip(ids, times):
+            db.query(File).filter_by(id=file_id).update({"created_at": created_at})
+        db.commit()
+    yield user
+    with get_db() as db:
+        db.query(File).filter(File.id.in_(ids)).delete(synchronize_session=False)
+        db.commit()
+
+
+@pytest.mark.parametrize("page_size", [1, 2, 3, 200])
+def test_history_from_the_database_matches_the_old_full_read(
+    monkeypatch, user_with_files, page_size
+):
+    """Same clips, same order, whatever the page size and wherever a page ends."""
+    monkeypatch.setattr(videos, "HISTORY_PAGE_SIZE", page_size)
+    user = user_with_files
+    request = fake_request()
+    everything = old_history(request, user, 50)
+    assert len(everything) == 5
+    cases = [(50, None), (1, None), (3, None), (50, "chat-1"), (1, "chat-2"), (5, "no-chat")]
+    for limit, chat_id in cases:
+        assert videos._get_video_history_items(request, user, limit, chat_id) == old_history(
+            request, user, limit, chat_id
+        )
+
+
+def test_reading_the_users_files_never_touches_another_users(user_with_files):
+    rows = list(videos._iter_user_file_rows(user_with_files.id))
+    assert len(rows) == 7
+    assert [created_at for _, _, _, created_at in rows] == [300, 300, 300, 200, 200, 100, 100]
+    # Newest first, and by id within one second, as the old sort did.
+    same_second = [file_id for file_id, _, _, created_at in rows if created_at == 300]
+    assert same_second == sorted(same_second, reverse=True)
+    assert list(videos._iter_user_file_rows(f"user-{uuid4()}")) == []
+
+
+def test_the_history_route_checks_access_and_passes_its_filters(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        videos,
+        "_get_video_history_items",
+        lambda request, user, limit, chat_id: seen.append((user.id, limit, chat_id)) or ["clip"],
+    )
+    config = SimpleNamespace(ENABLE_VIDEO_GENERATION=True, USER_PERMISSIONS={})
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=config)))
+    assert videos.get_video_history(request, 1, "chat-1", FakeUser()) == ["clip"]
+    assert seen == [("user-1", 1, "chat-1")]
+    config.ENABLE_VIDEO_GENERATION = False
+    with pytest.raises(HTTPException) as raised:
+        videos.get_video_history(request, 1, None, FakeUser())
+    assert raised.value.status_code == 403
 
 
 def data_url(content_type, payload=b"bytes", marker=";base64"):

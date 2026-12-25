@@ -12,10 +12,12 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import and_, func, or_
 
 from open_webui.constants import ERROR_MESSAGES
+from open_webui.internal.db import get_db
 from open_webui.models.chats import Chats
-from open_webui.models.files import Files
+from open_webui.models.files import File, Files
 from open_webui.models.video_characters import (
     VideoCharacterForm,
     VideoCharacterUpdateForm,
@@ -332,62 +334,105 @@ def _derive_mode(
     return "text"
 
 
+HISTORY_PAGE_SIZE = 200
+
+
+def _iter_user_file_rows(user_id: str):
+    """(id, filename, meta, created_at) of the user's files, newest first.
+
+    The history used to load every file the user has, including the text extracted
+    from each document, to show a handful of videos. This reads only the four
+    columns it needs, a page at a time, so a caller that has enough stops early.
+    Each page continues after the last row seen rather than at an offset, so a file
+    stored between two pages can neither repeat a row nor skip one.
+    """
+    created = func.coalesce(File.created_at, 0)
+    last = None
+    while True:
+        with get_db() as db:
+            query = db.query(File.id, File.filename, File.meta, File.created_at).filter(
+                File.user_id == user_id
+            )
+            if last is not None:
+                last_created, last_id = last
+                query = query.filter(
+                    or_(
+                        created < last_created,
+                        and_(created == last_created, File.id < last_id),
+                    )
+                )
+            page = (
+                query.order_by(created.desc(), File.id.desc())
+                .limit(HISTORY_PAGE_SIZE)
+                .all()
+            )
+        for file_id, filename, meta, created_at in page:
+            yield file_id, filename, meta, created_at
+        if len(page) < HISTORY_PAGE_SIZE:
+            return
+        last = (page[-1][3] or 0, page[-1][0])
+
+
+def _history_item(
+    file_id: str, filename, meta, created_at, url_for, chat_id: Optional[str] = None
+) -> Optional[dict]:
+    """One history entry, or None for a file that is not a generated video or
+    belongs to another chat than the one asked for. url_for(file_id) gives the
+    clip's address; it is only called for a file that is kept."""
+    meta = meta if isinstance(meta, dict) else {}
+    generation = meta.get("data") if isinstance(meta.get("data"), dict) else {}
+    content_type = meta.get("content_type") or generation.get("content_type")
+    prompt = generation.get("prompt")
+    if not (
+        isinstance(content_type, str)
+        and content_type.startswith("video/")
+        and isinstance(prompt, str)
+        and prompt.strip()
+    ):
+        return None
+    if chat_id is not None and generation.get("chat_id") != chat_id:
+        return None
+    seed = generation.get("seed")
+    return {
+        "id": file_id,
+        "url": url_for(file_id),
+        "filename": filename,
+        "content_type": content_type,
+        "prompt": prompt,
+        "mode": _derive_mode(
+            generation.get("mode"),
+            generation.get("has_first_frame"),
+            generation.get("has_last_frame"),
+            generation.get("reference_image_count"),
+        ),
+        "aspect_ratio": generation.get("aspect_ratio", "16:9"),
+        "megapixels": generation.get("megapixels", 0.2),
+        "duration": generation.get("duration", 3),
+        "seed": str(seed) if seed is not None else "",
+        "style": generation.get("style") or "default",
+        "pov_subject": generation.get("pov_subject") or "",
+        # Absent for clips made before render time was recorded.
+        "generation_seconds": generation.get("generation_seconds"),
+        "chat_id": generation.get("chat_id"),
+        "has_first_frame": bool(generation.get("has_first_frame", False)),
+        "has_last_frame": bool(generation.get("has_last_frame", False)),
+        "reference_image_count": generation.get("reference_image_count", 0),
+        "created_at": created_at,
+    }
+
+
 def _get_video_history_items(
     request: Request, user, limit: int, chat_id: Optional[str] = None
 ) -> list[dict]:
-    files = sorted(
-        Files.get_files_by_user_id(user.id),
-        key=lambda item: (item.created_at or 0, item.id),
-        reverse=True,
-    )
+    def url_for(file_id: str) -> str:
+        return str(request.app.url_path_for("get_file_content_by_id", id=file_id))
+
     items = []
-    for file_item in files:
-        meta = file_item.meta if isinstance(file_item.meta, dict) else {}
-        generation = meta.get("data") if isinstance(meta.get("data"), dict) else {}
-        content_type = meta.get("content_type") or generation.get("content_type")
-        prompt = generation.get("prompt")
-        if not (
-            isinstance(content_type, str)
-            and content_type.startswith("video/")
-            and isinstance(prompt, str)
-            and prompt.strip()
-        ):
+    for file_id, filename, meta, created_at in _iter_user_file_rows(user.id):
+        item = _history_item(file_id, filename, meta, created_at, url_for, chat_id)
+        if item is None:
             continue
-        if chat_id is not None and generation.get("chat_id") != chat_id:
-            continue
-        seed = generation.get("seed")
-        items.append(
-            {
-                "id": file_item.id,
-                "url": str(
-                    request.app.url_path_for(
-                        "get_file_content_by_id", id=file_item.id
-                    )
-                ),
-                "filename": file_item.filename,
-                "content_type": content_type,
-                "prompt": prompt,
-                "mode": _derive_mode(
-                    generation.get("mode"),
-                    generation.get("has_first_frame"),
-                    generation.get("has_last_frame"),
-                    generation.get("reference_image_count"),
-                ),
-                "aspect_ratio": generation.get("aspect_ratio", "16:9"),
-                "megapixels": generation.get("megapixels", 0.2),
-                "duration": generation.get("duration", 3),
-                "seed": str(seed) if seed is not None else "",
-                "style": generation.get("style") or "default",
-                "pov_subject": generation.get("pov_subject") or "",
-                # Absent for clips made before render time was recorded.
-                "generation_seconds": generation.get("generation_seconds"),
-                "chat_id": generation.get("chat_id"),
-                "has_first_frame": bool(generation.get("has_first_frame", False)),
-                "has_last_frame": bool(generation.get("has_last_frame", False)),
-                "reference_image_count": generation.get("reference_image_count", 0),
-                "created_at": file_item.created_at,
-            }
-        )
+        items.append(item)
         if len(items) >= limit:
             break
     return items
@@ -402,8 +447,10 @@ def _check_video_access(request: Request, user) -> None:
         raise HTTPException(status_code=403, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
 
+# A plain function, so FastAPI runs it in its thread pool: the database reads here
+# would otherwise hold up the event loop, and with it every stream and poll.
 @router.get("/history")
-async def get_video_history(
+def get_video_history(
     request: Request,
     limit: int = Query(default=50, ge=1, le=100),
     # Only videos generated for this chat, so a chat can find its own latest seed.
