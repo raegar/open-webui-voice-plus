@@ -30,7 +30,7 @@
 		user
 	} from '$lib/stores';
 	import { apiErrorText } from '$lib/utils/apiError';
-	import { isDrawing, milestoneProgress } from '$lib/utils/gameMaster';
+	import { GM_AGENDA_MAX, isDrawing, milestoneProgress } from '$lib/utils/gameMaster';
 	import GameMasterCast from './GameMasterCast.svelte';
 	import GameMasterTalk from './GameMasterTalk.svelte';
 
@@ -49,8 +49,15 @@
 	let consulting = false;
 	let rerolling = false;
 	let agenda = '';
-	// Polling must not overwrite what is being typed.
+	// Polling must not overwrite what is being typed, nor an agenda that is still unsaved.
 	let editingAgenda = false;
+	let agendaFocused = false;
+	// The agenda in the box could not be saved; the box says so until it is.
+	let agendaUnsaved = false;
+	// Bumped when a save fails, to redraw the switches from what is really saved. The
+	// browser goes on showing the player's choice, and the saved value never changed,
+	// so nothing else would write it back.
+	let formKey = 0;
 	let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// Spoilers stay covered until clicked, and cover again when a new pass lands.
@@ -118,6 +125,9 @@
 
 	$: if (chatId !== loadedChatId) {
 		loadedChatId = chatId;
+		// An agenda left unsaved in the last chat does not belong in this one.
+		editingAgenda = false;
+		agendaUnsaved = false;
 		agenda = pending?.agenda ?? '';
 		void refresh();
 		void loadCharacters();
@@ -137,7 +147,10 @@
 		if (pollTimer) clearTimeout(pollTimer);
 	});
 
-	const change = async (changes: Partial<GameMasterConfig> & { enabled?: boolean }) => {
+	/** Saves settings. False when they could not be saved. */
+	const change = async (
+		changes: Partial<GameMasterConfig> & { enabled?: boolean }
+	): Promise<boolean> => {
 		if (!hasChat || !chatId) {
 			// Before the first message there is no chat to save to; initChatHandler
 			// applies this the moment the chat is created.
@@ -151,24 +164,49 @@
 				model: pending?.model ?? '',
 				...changes
 			});
-			return;
+			return true;
 		}
 		saving = true;
 		try {
 			status = await updateGameMaster(localStorage.token, chatId, changes);
 			schedulePoll();
+			return true;
 		} catch (error) {
 			toast.error(apiErrorText(error));
 			await refresh();
+			formKey += 1;
+			return false;
 		} finally {
 			saving = false;
 		}
 	};
 
-	const saveAgenda = () => {
-		editingAgenda = false;
+	const saveAgenda = async () => {
 		const saved = hasChat ? (status?.config?.agenda ?? '') : (pending?.agenda ?? '');
-		if (agenda !== saved) void change({ agenda });
+		if (agenda === saved) {
+			editingAgenda = false;
+			agendaUnsaved = false;
+			return;
+		}
+		// From here the box stays "being edited" until its text is saved, so that a
+		// refresh cannot replace what was typed with the old agenda.
+		if (agenda.length > GM_AGENDA_MAX) {
+			agendaUnsaved = true;
+			toast.error(
+				$i18n.t(
+					'The agenda is {{length}} characters and the limit is {{max}}. Shorten it to save it.',
+					{ length: agenda.length.toLocaleString(), max: GM_AGENDA_MAX.toLocaleString() }
+				)
+			);
+			return;
+		}
+		if (await change({ agenda })) {
+			agendaUnsaved = false;
+			// Back in the box already: the next blur saves what is typed now.
+			if (!agendaFocused) editingAgenda = false;
+		} else {
+			agendaUnsaved = true;
+		}
 	};
 
 	const consult = async () => {
@@ -214,19 +252,21 @@
 </script>
 
 <div class="flex flex-col gap-2 text-xs">
-	<label class="flex items-center gap-2 py-0.5">
-		<input
-			type="checkbox"
-			class="size-3.5 accent-gray-700"
-			checked={enabled}
-			disabled={saving}
-			on:change={(e) => change({ enabled: e.currentTarget.checked })}
-		/>
-		<span>{$i18n.t('Game Master')}</span>
-		{#if enabled && status?.running}
-			<span class="ml-auto text-gray-500 animate-pulse">{$i18n.t('Planning…')}</span>
-		{/if}
-	</label>
+	{#key formKey}
+		<label class="flex items-center gap-2 py-0.5">
+			<input
+				type="checkbox"
+				class="size-3.5 accent-gray-700"
+				checked={enabled}
+				disabled={saving}
+				on:change={(e) => change({ enabled: e.currentTarget.checked })}
+			/>
+			<span>{$i18n.t('Game Master')}</span>
+			{#if enabled && status?.running}
+				<span class="ml-auto text-gray-500 animate-pulse">{$i18n.t('Planning…')}</span>
+			{/if}
+		</label>
+	{/key}
 	<div class="text-gray-500">
 		{$i18n.t(
 			'A hidden game master plans the story, runs NPCs and briefs the characters after each reply, so they hold to their own goals.'
@@ -234,87 +274,111 @@
 	</div>
 
 	{#if enabled}
-		<div class="flex items-center gap-2">
-			<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Intensity')}</span>
-			<select
-				class="flex-1 bg-transparent outline-hidden py-0.5"
-				value={intensity}
-				on:change={(e) => change({ intensity: e.currentTarget.value as GameMasterIntensity })}
-			>
-				<option value="light">{$i18n.t('Light: consistent characters')}</option>
-				<option value="firm">{$i18n.t('Firm: characters hold their ground')}</option>
-				<option value="ruthless">{$i18n.t('Ruthless: the world pushes back')}</option>
-			</select>
-		</div>
+		{#key formKey}
+			<div class="flex items-center gap-2">
+				<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Intensity')}</span>
+				<select
+					class="flex-1 bg-transparent outline-hidden py-0.5"
+					value={intensity}
+					on:change={(e) => change({ intensity: e.currentTarget.value as GameMasterIntensity })}
+				>
+					<option value="light">{$i18n.t('Light: consistent characters')}</option>
+					<option value="firm">{$i18n.t('Firm: characters hold their ground')}</option>
+					<option value="ruthless">{$i18n.t('Ruthless: the world pushes back')}</option>
+				</select>
+			</div>
 
-		<div class="flex items-center gap-2">
-			<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Played by me')}</span>
-			<select
-				class="flex-1 bg-transparent outline-hidden py-0.5"
-				value={playerId}
-				on:focus={loadCharacters}
-				on:change={(e) => change({ player_character_id: e.currentTarget.value })}
-			>
-				<option value="">{$i18n.t('Nobody marked (the GM infers it)')}</option>
-				{#each people as character (character.id)}
-					<option value={character.id}>{character.name}</option>
-				{/each}
-			</select>
-		</div>
+			<div class="flex items-center gap-2">
+				<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Played by me')}</span>
+				<select
+					class="flex-1 bg-transparent outline-hidden py-0.5"
+					value={playerId}
+					on:focus={loadCharacters}
+					on:change={(e) => change({ player_character_id: e.currentTarget.value })}
+				>
+					<option value="">{$i18n.t('Nobody marked (the GM infers it)')}</option>
+					{#each people as character (character.id)}
+						<option value={character.id}>{character.name}</option>
+					{/each}
+				</select>
+			</div>
 
-		<div class="flex items-center gap-2">
-			<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Plans after')}</span>
-			<select
-				class="flex-1 bg-transparent outline-hidden py-0.5"
-				value={String(cadence)}
-				on:change={(e) =>
-					change({ cadence: Number(e.currentTarget.value) as GameMasterConfig['cadence'] })}
-			>
-				<option value="1">{$i18n.t('Every reply')}</option>
-				<option value="2">{$i18n.t('Every 2nd reply (cheaper)')}</option>
-				<option value="3">{$i18n.t('Every 3rd reply (cheapest)')}</option>
-			</select>
-		</div>
+			<div class="flex items-center gap-2">
+				<span class="w-24 shrink-0 text-gray-500">{$i18n.t('Plans after')}</span>
+				<select
+					class="flex-1 bg-transparent outline-hidden py-0.5"
+					value={String(cadence)}
+					on:change={(e) =>
+						change({ cadence: Number(e.currentTarget.value) as GameMasterConfig['cadence'] })}
+				>
+					<option value="1">{$i18n.t('Every reply')}</option>
+					<option value="2">{$i18n.t('Every 2nd reply (cheaper)')}</option>
+					<option value="3">{$i18n.t('Every 3rd reply (cheapest)')}</option>
+				</select>
+			</div>
 
-		<div class="flex items-center gap-2">
-			<span class="w-24 shrink-0 text-gray-500">{$i18n.t('GM model')}</span>
-			<select
-				class="flex-1 min-w-0 bg-transparent outline-hidden py-0.5"
-				value={gmModel}
-				on:change={(e) => change({ model: e.currentTarget.value })}
-			>
-				<option value="">{$i18n.t('Same as the chat (default)')}</option>
-				{#if gmModel && !gmModels.some((m) => m.id === gmModel)}
-					<option value={gmModel}>{gmModel} ({$i18n.t('unavailable, using the chat model')})</option>
-				{/if}
-				{#each gmModels as model (model.id)}
-					<option value={model.id}>{model.name ?? model.id}</option>
-				{/each}
-			</select>
-		</div>
+			<div class="flex items-center gap-2">
+				<span class="w-24 shrink-0 text-gray-500">{$i18n.t('GM model')}</span>
+				<select
+					class="flex-1 min-w-0 bg-transparent outline-hidden py-0.5"
+					value={gmModel}
+					on:change={(e) => change({ model: e.currentTarget.value })}
+				>
+					<option value="">{$i18n.t('Same as the chat (default)')}</option>
+					{#if gmModel && !gmModels.some((m) => m.id === gmModel)}
+						<option value={gmModel}
+							>{gmModel} ({$i18n.t('unavailable, using the chat model')})</option
+						>
+					{/if}
+					{#each gmModels as model (model.id)}
+						<option value={model.id}>{model.name ?? model.id}</option>
+					{/each}
+				</select>
+			</div>
 
-		{#if canDraw}
-			<label class="flex items-center gap-2">
-				<input
-					type="checkbox"
-					class="size-3.5 accent-gray-700"
-					checked={autoPortraits}
-					on:change={(e) => change({ auto_portraits: e.currentTarget.checked })}
-				/>
-				<span>{$i18n.t('Draw a portrait of each NPC when they first appear')}</span>
-			</label>
-		{/if}
+			{#if canDraw}
+				<label class="flex items-center gap-2">
+					<input
+						type="checkbox"
+						class="size-3.5 accent-gray-700"
+						checked={autoPortraits}
+						on:change={(e) => change({ auto_portraits: e.currentTarget.checked })}
+					/>
+					<span>{$i18n.t('Draw a portrait of each NPC when they first appear')}</span>
+				</label>
+			{/if}
+		{/key}
 
 		<div>
 			<div class="text-gray-500 mb-0.5">{$i18n.t('Agenda for the GM')}</div>
 			<textarea
 				bind:value={agenda}
-				on:focus={() => (editingAgenda = true)}
-				on:blur={saveAgenda}
+				on:focus={() => {
+					agendaFocused = true;
+					editingAgenda = true;
+				}}
+				on:blur={() => {
+					agendaFocused = false;
+					void saveAgenda();
+				}}
 				class="w-full outline-hidden resize-vertical py-1 bg-transparent"
 				rows="3"
 				placeholder={$i18n.t('e.g. A slow-burn betrayal. Sam should never fully trust Alex.')}
 			></textarea>
+			{#if agenda.length > GM_AGENDA_MAX - 500}
+				<div
+					class="text-right {agenda.length > GM_AGENDA_MAX
+						? 'text-red-600 dark:text-red-400'
+						: 'text-gray-500'}"
+				>
+					{agenda.length.toLocaleString()} / {GM_AGENDA_MAX.toLocaleString()}
+				</div>
+			{/if}
+			{#if agendaUnsaved}
+				<div class="text-red-600 dark:text-red-400">
+					{$i18n.t('This agenda is not saved yet.')}
+				</div>
+			{/if}
 		</div>
 
 		{#if hasChat}

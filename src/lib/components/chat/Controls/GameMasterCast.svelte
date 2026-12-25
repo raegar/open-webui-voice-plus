@@ -11,6 +11,7 @@
 	} from '$lib/apis/gamemaster';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { apiErrorText } from '$lib/utils/apiError';
+	import { GM_PORTRAIT_DIRECTION_MAX } from '$lib/utils/gameMaster';
 	import { excludeAttachedNpcs } from '$lib/utils/sceneCast';
 
 	const i18n = getContext('i18n');
@@ -166,6 +167,7 @@
 								<input
 									class="flex-1 min-w-0 rounded-lg bg-gray-50 dark:bg-gray-850 px-2 py-1 outline-hidden"
 									placeholder={$i18n.t('What should change? (optional)')}
+									maxlength={GM_PORTRAIT_DIRECTION_MAX}
 									bind:value={direction}
 									on:keydown={(e) => e.key === 'Enter' && draw(npc)}
 								/>

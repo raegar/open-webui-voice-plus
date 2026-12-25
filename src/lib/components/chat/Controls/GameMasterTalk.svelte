@@ -9,6 +9,7 @@
 	} from '$lib/apis/gamemaster';
 	import { gameMasterTalkRequest } from '$lib/stores';
 	import { apiErrorText } from '$lib/utils/apiError';
+	import { GM_TALK_MAX } from '$lib/utils/gameMaster';
 
 	const i18n = getContext('i18n');
 
@@ -27,9 +28,20 @@
 
 	$: if (talk) void scrollDown();
 
-	const send = async (text: string) => {
+	const send = async (text: string, fromChatBox = false) => {
 		const message = text.trim();
 		if (!message || sending) return;
+		if (message.length > GM_TALK_MAX) {
+			toast.error(
+				$i18n.t(
+					'That message is {{length}} characters and the limit is {{max}}. Shorten it to send it.',
+					{ length: message.length.toLocaleString(), max: GM_TALK_MAX.toLocaleString() }
+				)
+			);
+			// A "/gm" message has already left the chat box, so it is kept here to shorten.
+			if (fromChatBox) draft = draft.trim() ? `${draft}\n${message}` : message;
+			return;
+		}
 		sending = message;
 		draft = '';
 		await scrollDown();
@@ -50,7 +62,7 @@
 	$: if ($gameMasterTalkRequest !== null && chatId) {
 		const request = $gameMasterTalkRequest;
 		gameMasterTalkRequest.set(null);
-		void send(request);
+		void send(request, true);
 	}
 
 	const keydown = (event: KeyboardEvent) => {
