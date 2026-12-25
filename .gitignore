@@ -316,3 +316,4 @@ cypress/screenshots
 # Local setup notes and per-user agent settings: never committed
 /SETUP.md
 /.agents/
+/.claude/settings.local.json
