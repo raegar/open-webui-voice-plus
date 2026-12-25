@@ -58,3 +58,12 @@ def test_keys_are_stripped_after_both_inlet_stages_have_seen_them():
     assert source.count("strip_internal_request_keys(form_data)") == 1
     assert source.index("process_pipeline_inlet_filter(") < strip
     assert source.index('filter_type="inlet"') < strip
+
+
+def test_chat_image_prompt_is_told_the_model_picked_in_the_chat():
+    """The handler has no unit seam; pin that the pick is handed to the task."""
+    import inspect
+
+    source = inspect.getsource(mw.chat_image_generation_handler)
+
+    assert '"image_model": image_model or ""' in source

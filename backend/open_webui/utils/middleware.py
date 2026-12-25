@@ -1646,6 +1646,8 @@ async def chat_image_generation_handler(
                         "model": form_data["model"],
                         "messages": form_data["messages"],
                         "chat_id": metadata.get("chat_id"),
+                        # The model picked in this chat, for {{IMAGE_MODEL}}.
+                        "image_model": image_model or "",
                     },
                     user,
                 )

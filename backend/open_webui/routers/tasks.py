@@ -456,7 +456,12 @@ async def generate_image_prompt(
     else:
         template = DEFAULT_IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE
 
-    image_model = request.app.state.config.IMAGE_GENERATION_MODEL or ""
+    # The chat's own pick when it has one, otherwise the admin default.
+    image_model = (
+        form_data.get("image_model")
+        or request.app.state.config.IMAGE_GENERATION_MODEL
+        or ""
+    )
     content = image_prompt_generation_template(template, form_data["messages"], user, image_model)
 
     payload = {
