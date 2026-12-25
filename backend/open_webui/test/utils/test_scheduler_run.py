@@ -85,6 +85,15 @@ def world(monkeypatch):
         return False
 
     monkeypatch.setattr(scheduler, "has_active_tasks", never_busy)
+
+    announced = []
+
+    async def announce(job, chat_title, message_id, text):
+        # Record what was already saved when the pages were told.
+        saved = copy.deepcopy(chats.rows[job.chat_id].chat["history"]["messages"].get(message_id))
+        announced.append(SimpleNamespace(title=chat_title, message_id=message_id, text=text, saved=saved))
+
+    monkeypatch.setattr(scheduler, "_announce", announce)
     app = SimpleNamespace(
         state=SimpleNamespace(MODELS={"mock-echo": {"name": "Mock"}}, redis=None)
     )
@@ -93,7 +102,8 @@ def world(monkeypatch):
         prompt="Good morning", title="Morning",
     )
     return SimpleNamespace(
-        chats=chats, mirrored=mirrored, last_runs=last_runs, app=app, job=job, calls=[]
+        chats=chats, mirrored=mirrored, last_runs=last_runs, app=app, job=job, calls=[],
+        announced=announced,
     )
 
 
@@ -397,6 +407,82 @@ async def test_an_empty_chat_gets_the_exchange_as_its_first_messages(world, monk
 
 
 @pytest.mark.anyio
+async def test_open_pages_are_told_once_after_the_reply_is_saved(world, monkeypatch):
+    model_call(world, monkeypatch, answer())
+    await scheduler.run_scheduled_job(world.app, world.job)
+    _, reply = exchange(world)
+    assert len(world.announced) == 1
+    told = world.announced[0]
+    assert told.message_id == reply["id"] and told.title == "Morning"
+    assert told.text == "Good morning Alex"
+    assert told.saved["content"] == "Good morning Alex" and told.saved["done"] is True
+
+
+@pytest.mark.anyio
+async def test_open_pages_are_told_why_a_run_failed(world, monkeypatch):
+    response = JSONResponse(status_code=500, content={"error": {"message": "mock failure"}})
+    model_call(world, monkeypatch, response)
+    await scheduler.run_scheduled_job(world.app, world.job)
+    assert [told.text for told in world.announced] == ["Morning: mock failure"]
+    assert world.announced[0].saved["done"] is True
+
+
+@pytest.mark.anyio
+async def test_nothing_is_announced_when_nothing_was_written(world, monkeypatch):
+    model_call(world, monkeypatch, answer())
+    world.job.chat_id = "nope"
+    await scheduler.run_scheduled_job(world.app, world.job)
+    assert world.announced == []
+
+
+@pytest.mark.anyio
+async def test_a_socket_failure_does_not_fail_the_run(world, monkeypatch):
+    monkeypatch.undo()  # put the real _announce back, then rebuild the rest by hand
+    chats = FakeChats(healthy_chat())
+    monkeypatch.setattr(scheduler, "Chats", chats)
+    monkeypatch.setattr(
+        scheduler, "Users", SimpleNamespace(get_user_by_id=lambda id: SimpleNamespace(id=id))
+    )
+    monkeypatch.setattr(scheduler, "ScheduledJobs", SimpleNamespace(set_last_run=lambda id: None))
+    monkeypatch.setattr(scheduler, "ChatMessages", SimpleNamespace(upsert_message=lambda **kw: None))
+
+    async def never_busy(redis, chat_id):
+        return False
+
+    monkeypatch.setattr(scheduler, "has_active_tasks", never_busy)
+
+    def broken_emitter(*args, **kwargs):
+        raise RuntimeError("socket down")
+
+    monkeypatch.setattr(scheduler, "get_event_emitter", broken_emitter)
+    world.chats = chats
+    model_call(world, monkeypatch, answer())
+    await scheduler.run_scheduled_job(world.app, world.job)
+    _, reply = exchange(world)
+    assert reply["content"] == "Good morning Alex"
+
+
+@pytest.mark.anyio
+async def test_the_announcement_is_an_incoming_message_event_with_a_preview(monkeypatch):
+    sent = []
+
+    def emitter(request_info, update_db=True):
+        async def emit(event):
+            sent.append((request_info, update_db, event))
+
+        return emit
+
+    monkeypatch.setattr(scheduler, "get_event_emitter", emitter)
+    job = SimpleNamespace(id="j1", user_id="u1", chat_id="c1")
+    await scheduler._announce(job, "Morning", "m1", "x" * 5000)
+    info, update_db, event = sent[0]
+    assert info == {"user_id": "u1", "chat_id": "c1", "message_id": "m1"} and update_db is False
+    assert event["type"] == "chat:message:incoming"
+    assert event["data"]["done"] is True and event["data"]["title"] == "Morning"
+    assert len(event["data"]["content"]) == scheduler.ANNOUNCE_PREVIEW_CHARS
+
+
+@pytest.mark.anyio
 async def test_read_completion_shapes():
     read = scheduler.read_completion
     assert await read(None) == (None, None)
@@ -413,7 +499,10 @@ async def test_read_completion_shapes():
 
 def test_the_log_never_carries_the_reply_or_the_job_title():
     import inspect
+    import re
 
     source = inspect.getsource(scheduler)
-    assert "{response}" not in source and "job.title" not in source
-
+    log_calls = re.findall(r"log\.\w+\((?:[^()]|\([^()]*\))*\)", source, re.S)
+    assert len(log_calls) > 5
+    for call in log_calls:
+        assert "job.title" not in call and "job.prompt" not in call and "response" not in call, call

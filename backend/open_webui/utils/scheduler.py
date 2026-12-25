@@ -12,6 +12,7 @@ from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chats import Chats
 from open_webui.models.scheduled_jobs import ScheduledJobModel, ScheduledJobs
 from open_webui.models.users import Users
+from open_webui.socket.main import get_event_emitter
 from open_webui.tasks import has_active_tasks
 from open_webui.utils.incoming_messages import (
     append_exchange,
@@ -32,6 +33,8 @@ BUSY_POLL_SECONDS = 5
 # No provider timeout is configured here, so without a limit a hung call would
 # never end.
 RUN_TIMEOUT_SECONDS = 1800
+# The toast shows a preview; the page loads the full text from the saved chat.
+ANNOUNCE_PREVIEW_CHARS = 2000
 
 
 async def scheduler_loop(app):
@@ -170,6 +173,9 @@ async def _run(app, job: ScheduledJobModel) -> None:
         # The reason is on the reply in the chat; the log says only that it failed.
         log.warning("Scheduled job %s got no reply from the model", job.id)
 
+    reason = (settled.get("error") or {}).get("content")
+    await _announce(job, chat.title, reply_id, content or f"{job.title}: {reason}")
+
 
 async def _complete(request, form_data: dict, user):
     """The model call. A seam of its own so tests can stand in for the app."""
@@ -220,6 +226,30 @@ async def _chat_is_busy(app, chat_id: str) -> bool:
     except Exception:
         log.warning("Could not tell whether chat %s is busy", chat_id, exc_info=True)
         return False
+
+
+async def _announce(job: ScheduledJobModel, chat_title: str, message_id: str, text: str) -> None:
+    """Tell open pages, the way an incoming message does.
+
+    A page showing the chat then loads the saved copy. Without this its next
+    save would write its older copy over the new exchange.
+    """
+    try:
+        emit = get_event_emitter(
+            {"user_id": job.user_id, "chat_id": job.chat_id, "message_id": message_id}, False
+        )
+        await emit(
+            {
+                "type": "chat:message:incoming",
+                "data": {
+                    "done": True,
+                    "content": text[:ANNOUNCE_PREVIEW_CHARS],
+                    "title": chat_title,
+                },
+            }
+        )
+    except Exception:
+        log.warning("Scheduled job %s: open pages could not be told", job.id, exc_info=True)
 
 
 def _mirror(job: ScheduledJobModel, message: dict) -> None:
