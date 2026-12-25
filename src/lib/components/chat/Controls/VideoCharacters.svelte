@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
+	import { get } from 'svelte/store';
 	import { toast } from 'svelte-sonner';
 
 	import {
@@ -16,6 +17,7 @@
 	import { updateUserSettings } from '$lib/apis/users';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { createMessagesList } from '$lib/utils';
+	import { apiErrorText } from '$lib/utils/apiError';
 	import { outfitStateText, syncCharacterState } from '$lib/utils/characterState';
 
 	const i18n: any = getContext('i18n');
@@ -33,16 +35,29 @@
 	let library: VideoCharacter[] = [];
 	let attachedIds: string[] = [];
 	let loading = false;
-	let busyId: string | null = null;
-	let loadedChatId: string | null = null;
+	// Why the last load failed, so a failure is not shown as an empty library.
+	let loadError = '';
+	// One entry per row being attached or detached, so two quick taps do not clear
+	// each other's spinner.
+	let busyIds = new Set<string>();
+	// Starts as undefined, which no chat id equals, so the first load always happens.
+	let loadedChatId: string | null | undefined = undefined;
 	// Per-chat state of dress, keyed by character id. Held separately from the
 	// library entry, whose description is the character's default look.
 	let states: Record<string, string> = {};
+	// What is typed into a "Currently wearing" box and not yet saved. Kept apart from
+	// states so a reload behind the scenes does not wipe half-typed text.
+	let stateDrafts: Record<string, string> = {};
+	const dropDraft = (characterId: string) => {
+		const { [characterId]: _dropped, ...rest } = stateDrafts;
+		stateDrafts = rest;
+	};
 	let savingState: string | null = null;
 	// Per-chat outfit worn by each attached character, keyed by character id.
 	let outfitIds: Record<string, string> = {};
 	let savingOutfit: string | null = null;
-	let seenStateVersion = 0;
+	// Starts at the current version: the first load already fetches what it stands for.
+	let seenStateVersion = get(characterStateVersion);
 	let refreshingStates = false;
 	$: autoTrack = ($settings as any)?.autoTrackCharacterState !== false;
 	const isOutfit = (c: VideoCharacter) => (c.kind ?? 'character') === 'outfit';
@@ -101,8 +116,10 @@
 
 	const imageUrl = (fileId: string) => `${WEBUI_API_BASE_URL}/files/${fileId}/content`;
 
-	const load = async (id: string | null) => {
-		loading = true;
+	// A silent load refreshes the list where it stands. Only a load for a different
+	// chat swaps the list for a spinner, since that chat's roster is not known yet.
+	const load = async (id: string | null, silent = false) => {
+		if (!silent) loading = true;
 		try {
 			const [lib, chatCharacters] = await Promise.all([
 				getVideoCharacterLibrary(localStorage.token),
@@ -112,10 +129,13 @@
 			attachedIds = chatCharacters.map((c) => c.id);
 			states = Object.fromEntries(chatCharacters.map((c) => [c.id, c.state ?? '']));
 			outfitIds = Object.fromEntries(chatCharacters.map((c) => [c.id, c.outfit?.id ?? '']));
+			loadError = '';
 		} catch (error) {
-			toast.error(`${error}`);
+			// What was listed before stays on screen.
+			loadError = apiErrorText(error, $i18n.t('Could not load characters.'));
+			toast.error(loadError);
 		} finally {
-			loading = false;
+			if (!silent) loading = false;
 		}
 	};
 
@@ -123,13 +143,15 @@
 	// when there is no chat yet so characters can be picked before the first message.
 	$: if (chatId !== loadedChatId) {
 		loadedChatId = chatId;
+		stateDrafts = {};
 		void load(chatId);
 	}
 
-	// An automatic update bumps the version; reload so the fields show it.
+	// An attach, a detach or an automatic update bumps the version; reload quietly so
+	// the fields show it without the list flashing or losing its scroll position.
 	$: if ($characterStateVersion !== seenStateVersion) {
 		seenStateVersion = $characterStateVersion;
-		if (chatId) void load(chatId);
+		if (chatId) void load(chatId, true);
 	}
 
 	// Reads a far wider slice of the conversation than the per-turn pass, which is
@@ -166,13 +188,19 @@
 	};
 
 	const saveState = async (characterId: string, value: string) => {
-		if (!chatId || value === (states[characterId] ?? '')) return;
+		if (!chatId) return;
+		if (value === (states[characterId] ?? '')) {
+			dropDraft(characterId);
+			return;
+		}
 		savingState = characterId;
 		try {
 			await setVideoCharacterState(localStorage.token, chatId, characterId, value);
 			states = { ...states, [characterId]: value };
+			dropDraft(characterId);
 		} catch (error) {
-			toast.error(`${error}`);
+			// The draft is kept, so the text stays in the box to be saved again.
+			toast.error(apiErrorText(error));
 		} finally {
 			savingState = null;
 		}
@@ -208,8 +236,14 @@
 			if (next !== (states[characterId] ?? '')) {
 				// The outfit is already saved, so a failure here must not revert the picker.
 				await setVideoCharacterState(localStorage.token, chatId, characterId, next)
-					.then(() => (states = { ...states, [characterId]: next }))
-					.catch((error) => toast.error(`${error}`));
+					.then(() => {
+						states = { ...states, [characterId]: next };
+						// Whatever was half-typed described the old clothes; show the new text.
+						dropDraft(characterId);
+					})
+					.catch((error) => toast.error(apiErrorText(error)));
+			} else {
+				dropDraft(characterId);
 			}
 		} catch (error) {
 			toast.error(`${error}`);
@@ -242,20 +276,25 @@
 			return;
 		}
 
-		busyId = character.id;
+		busyIds = new Set(busyIds).add(character.id);
 		try {
 			if (isAttached) {
 				await detachVideoCharacter(localStorage.token, chatId, character.id);
 				attachedIds = attachedIds.filter((id) => id !== character.id);
+				dropDraft(character.id);
 			} else {
 				await attachVideoCharacter(localStorage.token, chatId, character.id);
 				attachedIds = [...attachedIds, character.id];
 			}
+			// The reload this starts is what clears a detached character's state and outfit
+			// from the pane, so it is kept; it is silent.
 			characterStateVersion.update((version) => version + 1);
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
-			busyId = null;
+			const rest = new Set(busyIds);
+			rest.delete(character.id);
+			busyIds = rest;
 		}
 	};
 </script>
@@ -274,6 +313,13 @@
 
 	{#if loading}
 		<div class="flex justify-center py-3"><Spinner className="size-4" /></div>
+	{:else if loadError && library.length === 0}
+		<div class="text-xs text-gray-500">
+			{$i18n.t('Could not load characters.')}
+			<button type="button" class="font-medium underline" on:click={() => load(chatId)}
+				>{$i18n.t('Retry')}</button
+			>
+		</div>
 	{:else if library.length === 0}
 		<div class="text-xs text-gray-500">
 			{$i18n.t('No characters yet.')}
@@ -298,10 +344,12 @@
 			{#each collapsed[group.key] ? group.items.filter( (c) => selectedIds.includes(c.id) ) : group.items as character (character.id)}
 				{@const isAttached = selectedIds.includes(character.id)}
 				<button
+					type="button"
 					class="flex items-center gap-2 rounded-lg border p-1.5 text-left transition {isAttached
 						? 'border-gray-300 bg-gray-50 dark:border-gray-600 dark:bg-gray-850'
 						: 'border-gray-100 dark:border-gray-850'}"
-					disabled={busyId === character.id}
+					aria-pressed={isAttached}
+					disabled={busyIds.has(character.id)}
 					on:click={() => toggle(character)}
 				>
 					{#if character.image_file_ids.length > 0}
@@ -324,7 +372,7 @@
 							{/if}
 						</div>
 					</div>
-					{#if busyId === character.id}
+					{#if busyIds.has(character.id)}
 						<Spinner className="size-3" />
 					{:else}
 						<span class="shrink-0 text-xs text-gray-500">
@@ -351,8 +399,10 @@
 						class="-mt-1 w-full resize-y rounded-b-lg border border-t-0 border-gray-100 bg-transparent px-2 py-1 text-[11px] outline-none focus:border-gray-400 dark:border-gray-850"
 						rows={states[character.id] ? 3 : 1}
 						placeholder={$i18n.t('Currently wearing… (kept for this chat)')}
-						value={states[character.id] ?? ''}
+						value={stateDrafts[character.id] ?? states[character.id] ?? ''}
 						disabled={savingState === character.id}
+						on:input={(e) =>
+							(stateDrafts = { ...stateDrafts, [character.id]: e.currentTarget.value })}
 						on:blur={(e) => saveState(character.id, e.currentTarget.value)}
 					></textarea>
 				{/if}
