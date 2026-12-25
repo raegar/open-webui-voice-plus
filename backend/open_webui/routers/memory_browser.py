@@ -6,6 +6,8 @@ utils/memory_characters.py for how memories are linked to characters.
 """
 
 import asyncio
+import logging
+import sqlite3
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -15,17 +17,43 @@ from open_webui.utils.auth import get_admin_user
 from open_webui.utils.memory_characters import load_owui_sources
 from open_webui.utils.memory_store import MAX_BULK_DELETE, MemoryStore
 
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
 async def _run(fn, *args, **kwargs):
+    """Run a store call off the event loop. Whatever goes wrong becomes an answer
+    with a sentence in `detail`: an uncaught error would reach the page as a bare
+    "Internal Server Error" that it cannot show."""
     try:
         return await asyncio.to_thread(fn, *args, **kwargs)
     except FileNotFoundError as e:
         raise HTTPException(status_code=503, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except sqlite3.OperationalError as e:
+        # Locked by the pipeline for longer than the busy timeout, or not the
+        # database we expect (no such table).
+        log.exception("memory store: %s", e)
+        raise HTTPException(
+            status_code=503,
+            detail=f"The memory store is busy or could not be read ({e}). Try again in a moment.",
+        )
+    except sqlite3.Error as e:
+        log.exception("memory store: %s", e)
+        raise HTTPException(status_code=500, detail=f"The memory store reported an error: {e}")
+    except OSError as e:
+        log.exception("memory store: %s", e)
+        raise HTTPException(
+            status_code=503, detail=f"The memory store's files could not be accessed: {e}"
+        )
+    except Exception as e:
+        log.exception("memory browser: %s", e)
+        raise HTTPException(
+            status_code=500,
+            detail=f"The memory browser hit an unexpected error ({type(e).__name__}: {e}).",
+        )
 
 
 @router.get("/summary")

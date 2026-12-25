@@ -156,6 +156,21 @@ def test_deleting_a_memory_drops_its_links(store):
     assert all(c["name"] != "Marek" for c in store.summary()["characters"])
 
 
+def test_a_delete_still_succeeds_when_links_cannot_be_dropped(store, monkeypatch):
+    store.sync_characters(fake_sources)
+
+    def locked(ids):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store.characters_index, "forget", locked)
+    # The memory is gone by then, so the answer must not be an error.
+    assert store.delete(["m4"])["deleted"] == 1
+    assert ids(store.search()) == ["m3", "m2", "m1"]
+    # The link left behind points at nothing: no reader sees it.
+    assert ids(store.search(include=["Marek"])) == []
+    assert all(c["name"] != "Marek" for c in store.summary()["characters"])
+
+
 def test_a_full_relink_replaces_old_links(store):
     store.sync_characters(fake_sources)
 

@@ -15,6 +15,7 @@ first (SQLite's backup API, safe while the pipeline is writing). The newest
 BACKUPS_KEPT copies are kept.
 """
 
+import logging
 import os
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -22,6 +23,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from open_webui.utils.memory_characters import MemoryCharacterIndex, attribute
+
+log = logging.getLogger(__name__)
 
 BUSY_TIMEOUT_SECONDS = 15
 BACKUPS_KEPT = 3
@@ -293,7 +296,13 @@ class MemoryStore:
             raise
         finally:
             connection.close()
-        self.characters_index.forget(ids)
+        try:
+            self.characters_index.forget(ids)
+        except sqlite3.Error:
+            # The memories are gone, so this must not be reported as a failed delete.
+            # Stale link rows are harmless (every reader joins or filters through
+            # messages) and the next full relink clears them.
+            log.exception("Deleted %d memories but could not drop their character links", deleted)
         return {"deleted": deleted, "conversations_removed": removed, "backup": backup}
 
     def backup_dir(self) -> Path:

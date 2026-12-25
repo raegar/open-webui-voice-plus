@@ -223,11 +223,12 @@
 			);
 			// Removing the last items of the last page would leave it empty.
 			if (offset > 0 && offset >= total - result.deleted) offset = Math.max(0, offset - PAGE_SIZE);
-			await Promise.all([load(), refreshSummary()]);
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
 			deleting = false;
+			// Also after an error: the server may have deleted some or all of them.
+			await Promise.all([load(), refreshSummary()]);
 		}
 	};
 

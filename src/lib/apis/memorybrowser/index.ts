@@ -1,4 +1,5 @@
 import { MEMORY_BROWSER_API_BASE_URL } from '$lib/constants';
+import { validationErrorText } from '$lib/utils/jsonParams';
 
 export type MemorySummary = {
 	path: string;
@@ -43,27 +44,42 @@ export type MemoryFilters = {
 	limit?: number;
 };
 
+/**
+ * The sentence to show for a request the server refused. A store error comes as
+ * `{ detail: "sentence" }`, a malformed request as `{ detail: [{ loc, msg }, ...] }`, and a
+ * crash or a proxy error as a body that is not JSON at all (`body` is then null).
+ */
+export const errorMessage = (status: number, statusText: string, body: unknown): string => {
+	const detail = (body as { detail?: unknown } | null)?.detail;
+	if (typeof detail === 'string' && detail.trim()) return detail;
+	if (Array.isArray(detail) && detail.length) return validationErrorText(detail);
+	return `The server answered ${status}${statusText ? ` ${statusText}` : ''}.`;
+};
+
+// Always throws a string: every caller shows `${error}` in a toast or on the page.
 const request = async (token: string, path: string, init: RequestInit = {}) => {
-	let error: string | null = null;
-	const res = await fetch(`${MEMORY_BROWSER_API_BASE_URL}${path}`, {
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(token && { authorization: `Bearer ${token}` })
-		},
-		...init
-	})
-		.then(async (response) => {
-			if (!response.ok) throw await response.json();
-			return response.json();
-		})
-		.catch((err) => {
-			console.error(err);
-			error = typeof err?.detail === 'string' ? err.detail : `${err?.detail ?? err}`;
-			return null;
+	let response: Response;
+	try {
+		response = await fetch(`${MEMORY_BROWSER_API_BASE_URL}${path}`, {
+			headers: {
+				Accept: 'application/json',
+				'Content-Type': 'application/json',
+				...(token && { authorization: `Bearer ${token}` })
+			},
+			...init
 		});
-	if (error) throw error;
-	return res;
+	} catch (err) {
+		console.error(err);
+		throw `The server could not be reached (${err instanceof Error ? err.message : err}).`;
+	}
+	// The body is read as JSON whatever the status: an error page is not JSON.
+	const body = await response.json().catch(() => null);
+	if (!response.ok) {
+		console.error(response.status, body);
+		throw errorMessage(response.status, response.statusText, body);
+	}
+	if (body === null) throw 'The server sent an answer that could not be read.';
+	return body;
 };
 
 export const getMemorySummary = async (token: string): Promise<MemorySummary> =>
