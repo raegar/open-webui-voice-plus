@@ -60,7 +60,7 @@ def build_reply_placeholder(model: str, model_name: str | None = None) -> dict:
     }
 
 
-def _branch(messages: dict, leaf_id) -> list[dict]:
+def branch_to(messages: dict, leaf_id) -> list[dict]:
     """The visible branch, root first: what the page saves as chat["messages"]."""
     chain, seen, current = [], set(), leaf_id
     while current is not None and current not in seen:
@@ -83,7 +83,7 @@ def _refresh_flat_list(chat: dict, had_tree: bool) -> None:
     """
     if had_tree or not chat.get("messages"):
         history = chat["history"]
-        chat["messages"] = _branch(history["messages"], history.get("currentId"))
+        chat["messages"] = branch_to(history["messages"], history.get("currentId"))
 
 
 def append_after(chat: dict, message: dict, parent_id) -> dict:
