@@ -9,7 +9,7 @@
 	} from '$lib/apis/gamemaster';
 	import { gameMasterTalkRequest } from '$lib/stores';
 	import { apiErrorText } from '$lib/utils/apiError';
-	import { GM_TALK_MAX } from '$lib/utils/gameMaster';
+	import { GM_TALK_MAX, readTalkRequest } from '$lib/utils/gameMaster';
 
 	const i18n = getContext('i18n');
 
@@ -79,12 +79,25 @@
 		}
 	};
 
-	// A "/gm ..." typed in the chat box lands here.
-	$: if ($gameMasterTalkRequest !== null && chatId) {
-		const request = $gameMasterTalkRequest;
+	// A "/gm ..." typed in the chat box lands here. The chat box has already let go of
+	// the words, so whatever happens they must end up sent or in this box.
+	const takeRequest = (handedOver: unknown) => {
+		const request = readTalkRequest(handedOver);
 		gameMasterTalkRequest.set(null);
-		void send(request, true);
-	}
+		// Typed in another chat and never delivered there: not this chat's GM to answer.
+		if (!request || (request.chatId !== null && request.chatId !== chatId)) return;
+		if (sending) {
+			const waiting = request.text.trim();
+			draft = draft.trim() ? `${draft}\n${waiting}` : waiting;
+			toast.info(
+				$i18n.t('The GM is still answering. Your message is waiting in the table talk box.')
+			);
+			return;
+		}
+		void send(request.text, true);
+	};
+
+	$: if ($gameMasterTalkRequest !== null && chatId) takeRequest($gameMasterTalkRequest);
 
 	const keydown = (event: KeyboardEvent) => {
 		if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
