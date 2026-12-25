@@ -317,7 +317,7 @@
 						messageInput?.setText(input.prompt);
 						files = input.files;
 						selectedToolIds = input.selectedToolIds;
-						selectedFilterIds = input.selectedFilterIds;
+						selectedFilterIds = input.selectedFilterIds ?? [];
 						webSearchEnabled = input.webSearchEnabled;
 						imageGenerationEnabled = input.imageGenerationEnabled;
 						imageGenerationModel = input.imageGenerationModel ?? '';
@@ -863,7 +863,7 @@
 						messageInput?.setText(input.prompt);
 						files = input.files;
 						selectedToolIds = input.selectedToolIds;
-						selectedFilterIds = input.selectedFilterIds;
+						selectedFilterIds = input.selectedFilterIds ?? [];
 						webSearchEnabled = input.webSearchEnabled;
 						imageGenerationEnabled = input.imageGenerationEnabled;
 						imageGenerationModel = input.imageGenerationModel ?? '';
