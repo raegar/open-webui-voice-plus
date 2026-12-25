@@ -313,6 +313,25 @@ def _upload_video(request, video_data, filename, content_type, metadata, user):
         )
     return file_item, request.app.url_path_for("get_file_content_by_id", id=file_item.id)
 
+
+def _derive_mode(
+    mode, has_first_frame, has_last_frame, reference_image_count
+) -> str:
+    """The mode a clip was made in: reference, first-last, image or text.
+
+    The form only ever says "text" or "reference"; which frames were attached is
+    recorded beside it. A finished job and the history both report the mode from
+    here, so a clip reads the same before and after a page reload.
+    """
+    if reference_image_count or mode == "reference":
+        return "reference"
+    if has_last_frame:
+        return "first-last"
+    if has_first_frame:
+        return "image"
+    return "text"
+
+
 def _get_video_history_items(
     request: Request, user, limit: int, chat_id: Optional[str] = None
 ) -> list[dict]:
@@ -348,7 +367,12 @@ def _get_video_history_items(
                 "filename": file_item.filename,
                 "content_type": content_type,
                 "prompt": prompt,
-                "mode": generation.get("mode", "text"),
+                "mode": _derive_mode(
+                    generation.get("mode"),
+                    generation.get("has_first_frame"),
+                    generation.get("has_last_frame"),
+                    generation.get("reference_image_count"),
+                ),
                 "aspect_ratio": generation.get("aspect_ratio", "16:9"),
                 "megapixels": generation.get("megapixels", 0.2),
                 "duration": generation.get("duration", 3),
@@ -675,14 +699,11 @@ async def video_generations(
             "url": url,
             "content_type": content_type,
             "prompt": form_data.prompt,
-            "mode": (
-                "reference"
-                if reference_images
-                else "first-last"
-                if last_frame
-                else "image"
-                if first_frame
-                else "text"
+            "mode": _derive_mode(
+                form_data.mode,
+                first_frame is not None,
+                last_frame is not None,
+                len(reference_images),
             ),
             "aspect_ratio": form_data.aspect_ratio,
             "megapixels": form_data.megapixels,
