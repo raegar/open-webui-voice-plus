@@ -24,3 +24,32 @@ uploads
 **/*.db
 _test
 backend/data/*
+
+# Bytecode left by running Python on the host
+**/__pycache__
+**/*.pyc
+**/.DS_Store
+
+# Private or machine-local: never in a build layer or the build cache
+sweet-mail-biscuits
+SETUP.md
+.claude
+.agents
+
+# Not read by the build. Keeping them out also means a docs-only edit does not
+# rebuild the frontend (a new frontend build reloads every open tab).
+*.md
+.githooks
+.git-blame-ignore-revs
+Dockerfile
+.dockerignore
+docker-compose*.yaml
+cypress
+cypress.config.ts
+test
+filters
+backend/open_webui/test
+scripts/comfyui
+scripts/dev
+scripts/*.sh
+scripts/*.expected
