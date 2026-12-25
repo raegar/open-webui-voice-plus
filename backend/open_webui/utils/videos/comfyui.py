@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 import time
 from pathlib import Path, PurePosixPath
 from typing import Awaitable, Callable, Optional, Sequence
@@ -7,6 +8,8 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 import requests
+
+log = logging.getLogger(__name__)
 
 
 class ComfyUIVideoError(RuntimeError):
@@ -886,6 +889,36 @@ class ComfyUIVideoClient:
         )
         return response.content, output["filename"], content_type
 
+    async def cancel_prompt(self, prompt_id: str, interrupt_running: bool) -> None:
+        """Take a prompt out of ComfyUI's queue, and stop it if it is rendering and
+        interrupt_running is set. Best effort: never raises.
+
+        With interrupt_running false a prompt that has started is left to finish,
+        so its file still lands in ComfyUI's output folder.
+        """
+        try:
+            response = await self._request(
+                "POST", "/queue", json={"delete": [prompt_id]}, timeout=10
+            )
+            _raise_for_comfyui(response, "ComfyUI could not remove the prompt from its queue")
+            if not interrupt_running:
+                return
+            # Looked up first so that nothing else is ever interrupted: a ComfyUI
+            # too old to take a prompt id here would stop whatever is running.
+            response = await self._request("GET", "/queue", timeout=10)
+            _raise_for_comfyui(response, "ComfyUI could not list its queue")
+            running = response.json().get("queue_running") or []
+            if any(
+                isinstance(item, (list, tuple)) and len(item) > 1 and item[1] == prompt_id
+                for item in running
+            ):
+                response = await self._request(
+                    "POST", "/interrupt", json={"prompt_id": prompt_id}, timeout=10
+                )
+                _raise_for_comfyui(response, "ComfyUI could not interrupt the render")
+        except Exception:
+            log.warning("Could not cancel ComfyUI prompt %s", prompt_id, exc_info=True)
+
     async def free_memory(self) -> None:
         """Ask ComfyUI to unload every model and drop its cached outputs."""
         response = await self._request(
@@ -909,7 +942,10 @@ class ComfyUIVideoClient:
         motion_lora_variant: str = DEFAULT_MOTION_LORA_VARIANT,
         style_lora: Optional[str] = None,
         detail_lora: Optional[str] = None,
+        on_queued: Optional[Callable[[str], None]] = None,
     ) -> tuple[bytes, str, str]:
+        """Render one clip. on_queued is called with ComfyUI's prompt id as soon as
+        the workflow is accepted, so the caller can tell which prompt is its job."""
         first_frame_name = await self.upload_image(*first_frame) if first_frame else None
         last_frame_name = await self.upload_image(*last_frame) if last_frame else None
         reference_image_names = [
@@ -953,11 +989,19 @@ class ComfyUIVideoClient:
                 detail_lora=detail_lora,
             )
         prompt_id = await self.queue_prompt(workflow)
+        if on_queued is not None:
+            try:
+                on_queued(prompt_id)
+            except Exception:
+                log.exception("Could not record ComfyUI prompt %s", prompt_id)
         try:
             output = await self.wait_for_output(
                 prompt_id, find_video_output, self.timeout, self.poll_interval
             )
         except ComfyUIVideoTimeout as exc:
+            # A prompt that never started would otherwise render later with nobody
+            # waiting for it. One that is rendering is left to finish.
+            await self.cancel_prompt(prompt_id, interrupt_running=False)
             # Named so the finished file can still be found in ComfyUI's output
             # folder: nothing here collects it once the wait is over.
             raise ComfyUIVideoTimeout(

@@ -177,6 +177,9 @@ async def generate_portrait(
                 prompt_id, find_image_output, PORTRAIT_TIMEOUT, 1.0, what="portrait"
             )
         except ComfyUIVideoTimeout as exc:
+            # Still waiting behind something else: take it back out, or it would
+            # be drawn later for nobody. One that has started is left alone.
+            await client.cancel_prompt(prompt_id, interrupt_running=False)
             raise ComfyUIVideoTimeout(
                 f"The portrait did not finish within {PORTRAIT_TIMEOUT} seconds"
             ) from exc

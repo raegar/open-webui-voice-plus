@@ -398,6 +398,9 @@ class Comfy:
     def __call__(self, method, url, kwargs):
         if method == "POST":
             self.posted.append((url.split("8188", 1)[1], kwargs.get("json")))
+            if url.endswith("/queue") or url.endswith("/interrupt"):
+                # ComfyUI answers both with an empty 200.
+                return FakeResponse(None)
         if url.endswith("/free"):
             self.counts["free"] += 1
             return FakeResponse({})
@@ -580,6 +583,114 @@ def test_a_timeout_names_the_prompt_so_the_file_can_be_found():
     assert message == (
         "MiniMax H3 generation did not finish within 0.05 seconds (ComfyUI prompt p)"
     )
+
+
+def test_a_timeout_takes_a_waiting_prompt_out_of_comfyuis_queue_but_stops_nothing():
+    """A prompt that never started would render later with nobody waiting. One
+    that is rendering is left to finish, so its file can still be recovered."""
+    comfy = Comfy([None], queue=["running"])
+    failure(comfy, timeout=0.05)
+    assert [path for path, _ in comfy.posted] == ["/prompt", "/queue"]
+    assert comfy.posted[1][1] == {"delete": ["p"]}
+
+
+def test_a_portrait_that_times_out_is_taken_out_of_comfyuis_queue_too(monkeypatch):
+    from open_webui.utils.videos import portrait as portrait_module
+
+    monkeypatch.setattr(portrait_module, "PORTRAIT_TIMEOUT", 0.05)
+    comfy = Comfy([None], queue=["pending"])
+    client, _ = make_client(comfy)
+    with pytest.raises(ComfyUIVideoError, match="^The portrait did not finish within"):
+        asyncio.run(generate_portrait(client, "a portrait", 1))
+    assert [path for path, _ in comfy.posted] == ["/free", "/prompt", "/queue", "/free"]
+    assert comfy.posted[2][1] == {"delete": ["p"]}
+
+
+def test_a_failure_other_than_a_timeout_leaves_comfyuis_queue_alone():
+    interrupted = {"status": {"status_str": "error", "messages": [["execution_interrupted", {}]]}}
+    for comfy in (Comfy([interrupted]), Comfy([None], queue=[None])):
+        failure(comfy)
+        assert [path for path, _ in comfy.posted] == ["/prompt"]
+
+
+def test_the_caller_is_told_the_prompt_id_as_soon_as_comfyui_accepts_the_workflow():
+    seen = []
+
+    def handler(method, url, kwargs):
+        if "/history/" in url:
+            # By the first progress check the caller already knows the id.
+            assert seen == ["p"]
+        return comfy(method, url, kwargs)
+
+    comfy = Comfy([VIDEO_DONE])
+    client, _ = make_client(handler)
+    result = asyncio.run(client.generate("prompt", "16:9", 0.2, 3, 7, on_queued=seen.append))
+    assert result == (b"bytes", "clip.mp4", "video/mp4")
+    assert seen == ["p"]
+
+
+def test_a_callback_that_fails_does_not_cost_the_render():
+    def broken(prompt_id):
+        raise RuntimeError("could not record it")
+
+    client, _ = make_client(Comfy([VIDEO_DONE]))
+    result = asyncio.run(client.generate("prompt", "16:9", 0.2, 3, 7, on_queued=broken))
+    assert result == (b"bytes", "clip.mp4", "video/mp4")
+
+
+def cancel(comfy, interrupt_running):
+    client, session = make_client(comfy)
+    assert asyncio.run(client.cancel_prompt("p", interrupt_running=interrupt_running)) is None
+    return session
+
+
+def test_cancelling_a_rendering_prompt_interrupts_exactly_that_prompt():
+    comfy = Comfy([None], queue=["running"])
+    session = cancel(comfy, interrupt_running=True)
+    assert session.paths() == [("POST", "/queue"), ("GET", "/queue"), ("POST", "/interrupt")]
+    assert comfy.posted == [("/queue", {"delete": ["p"]}), ("/interrupt", {"prompt_id": "p"})]
+    # A hung ComfyUI must not hold the cancel request for long.
+    assert {kwargs["timeout"] for _, _, kwargs in session.calls} == {10}
+
+
+@pytest.mark.parametrize("place", ["pending", None])
+def test_cancelling_never_interrupts_someone_elses_render(place):
+    """Something else is rendering (the fake always lists another prompt as
+    running when ours is not): only our own queue entry may be touched."""
+    comfy = Comfy([None], queue=[place])
+    cancel(comfy, interrupt_running=True)
+    assert comfy.posted == [("/queue", {"delete": ["p"]})]
+
+
+def test_cancelling_without_interrupting_only_removes_the_queue_entry():
+    comfy = Comfy([None], queue=["running"])
+    session = cancel(comfy, interrupt_running=False)
+    assert session.paths() == [("POST", "/queue")]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        requests.ConnectionError("refused"),
+        requests.ReadTimeout("hung"),
+        FakeResponse(None, status_code=500),
+    ],
+)
+def test_cancelling_never_raises_whatever_comfyui_does(answer):
+    def handler(method, url, kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    session = cancel(handler, interrupt_running=True)
+    # It stopped at the first thing that went wrong rather than pressing on.
+    assert session.paths() == [("POST", "/queue")]
+
+
+def test_a_queue_that_cannot_be_read_means_nothing_is_interrupted():
+    comfy = Comfy([None], queue=[FakeResponse(None, text="not json")])
+    cancel(comfy, interrupt_running=True)
+    assert comfy.posted == [("/queue", {"delete": ["p"]})]
 
 
 def test_the_wait_pauses_for_the_poll_interval_between_checks():

@@ -94,7 +94,7 @@ def test_jobs_run_one_at_a_time_in_order(monkeypatch):
     spans = []
     live = 0
 
-    async def fake_generate(request, form_data, metadata=None, user=None):
+    async def fake_generate(request, form_data, metadata=None, user=None, **kwargs):
         nonlocal live
         live += 1
         # The whole point of the queue: never two generations in flight at once.
@@ -142,7 +142,7 @@ def test_queue_positions_count_jobs_ahead():
 def test_cancelled_job_is_skipped_and_does_not_block(monkeypatch):
     ran = []
 
-    async def fake_generate(request, form_data, metadata=None, user=None):
+    async def fake_generate(request, form_data, metadata=None, user=None, **kwargs):
         ran.append(True)
         return [{"url": "/x.mp4"}]
 
@@ -165,7 +165,7 @@ def test_cancelled_job_is_skipped_and_does_not_block(monkeypatch):
 def test_failure_does_not_stop_the_queue(monkeypatch):
     calls = []
 
-    async def fake_generate(request, form_data, metadata=None, user=None):
+    async def fake_generate(request, form_data, metadata=None, user=None, **kwargs):
         calls.append(True)
         if len(calls) == 1:
             raise RuntimeError("comfy exploded")
@@ -184,7 +184,7 @@ def test_failure_does_not_stop_the_queue(monkeypatch):
 
 
 def test_finished_jobs_release_their_payload(monkeypatch):
-    async def fake_generate(request, form_data, metadata=None, user=None):
+    async def fake_generate(request, form_data, metadata=None, user=None, **kwargs):
         return [{"url": "/x.mp4"}]
 
     stub_generation(monkeypatch, fake_generate)
@@ -288,7 +288,7 @@ def test_a_portrait_and_a_video_never_share_comfyui(monkeypatch):
         live -= 1
         order.append(name)
 
-    async def fake_generate(request, form_data, metadata=None, user=None):
+    async def fake_generate(request, form_data, metadata=None, user=None, **kwargs):
         await occupy("video")
         return [{"url": "/x.mp4"}]
 
@@ -354,7 +354,7 @@ def test_the_studio_only_lists_its_own_waiting_and_running_videos():
 def test_submitting_stores_the_job_and_runs_it(monkeypatch):
     seen = []
 
-    async def fake_generate(request, form_data, metadata=None, user=None):
+    async def fake_generate(request, form_data, metadata=None, user=None, **kwargs):
         seen.append((form_data.prompt, type(form_data).__name__, user.id))
         return [{"url": "/x.mp4"}]
 
@@ -383,7 +383,7 @@ def test_submitting_the_same_job_id_twice_queues_it_once(monkeypatch):
     calls = []
     release = None
 
-    async def fake_generate(request, form_data, metadata=None, user=None):
+    async def fake_generate(request, form_data, metadata=None, user=None, **kwargs):
         calls.append(True)
         await release.wait()
         return [{"url": "/x.mp4"}]
@@ -478,3 +478,176 @@ def test_the_job_routes_are_closed_when_video_generation_is_off():
     assert answered(videos.get_video_generation_job(closed, uuid4(), studio_user()))[0] == 403
     assert answered(videos.cancel_video_generation_job(closed, uuid4(), studio_user()))[0] == 403
     assert videos.VIDEO_GENERATION_JOBS == {}
+
+
+class FakeComfyClient:
+    """Stands in for the ComfyUI client the cancel route builds."""
+
+    created = []
+    # Called when a prompt is cancelled: what ComfyUI then does to the render.
+    on_cancel = None
+
+    def __init__(self, base_url, api_key="", timeout=600):
+        self.base_url = base_url
+        self.cancelled = []
+        FakeComfyClient.created.append(self)
+
+    async def cancel_prompt(self, prompt_id, interrupt_running):
+        self.cancelled.append((prompt_id, interrupt_running))
+        if FakeComfyClient.on_cancel:
+            FakeComfyClient.on_cancel()
+
+
+@pytest.fixture
+def comfy_client(monkeypatch):
+    FakeComfyClient.created = []
+    FakeComfyClient.on_cancel = None
+    monkeypatch.setattr(videos, "ComfyUIVideoClient", FakeComfyClient)
+    yield FakeComfyClient
+    FakeComfyClient.on_cancel = None
+
+
+def comfy_request():
+    request = studio_request()
+    request.app.state.config.COMFYUI_VIDEO_BASE_URL = "http://comfyui:8188"
+    request.app.state.config.COMFYUI_VIDEO_API_KEY = ""
+    request.app.state.config.COMFYUI_VIDEO_TIMEOUT = 2400
+    return request
+
+
+def test_a_job_remembers_its_comfyui_prompt_without_showing_it(monkeypatch):
+    async def fake_generate(request, form_data, metadata=None, user=None, on_queued=None):
+        on_queued("prompt-9")
+        return [{"url": "/x.mp4"}]
+
+    stub_generation(monkeypatch, fake_generate)
+    submit("job-a")
+    drain(["job-a"])
+    job = videos.VIDEO_GENERATION_JOBS["job-a"]
+    assert (job["status"], job["prompt_id"]) == ("completed", "prompt-9")
+    assert "prompt-9" not in str(videos._public_video_job("job-a", job))
+
+
+def rendering_job(monkeypatch, outcome):
+    """Submit one job whose render waits to be told how it ends. Returns
+    (form, events): events["rendering"] is set once ComfyUI has the prompt, and
+    setting events["finish"] ends the render by calling outcome()."""
+    events = {}
+
+    async def fake_generate(request, form_data, metadata=None, user=None, on_queued=None):
+        on_queued("prompt-9")
+        events["rendering"].set()
+        await events["finish"].wait()
+        return outcome()
+
+    stub_generation(monkeypatch, fake_generate)
+    return job_form(), events
+
+
+def test_cancelling_a_rendering_video_stops_it_in_comfyui(monkeypatch, comfy_client):
+    def interrupted():
+        raise RuntimeError("The render was interrupted in ComfyUI")
+
+    form, events = rendering_job(monkeypatch, interrupted)
+
+    async def scenario():
+        events["rendering"], events["finish"] = asyncio.Event(), asyncio.Event()
+        await videos.create_video_generation_job(comfy_request(), form, studio_user())
+        await events["rendering"].wait()
+        # ComfyUI lets go of the render once it has been told to stop.
+        comfy_client.on_cancel = events["finish"].set
+        answer = await videos.cancel_video_generation_job(
+            comfy_request(), form.job_id, studio_user()
+        )
+        await settle(str(form.job_id))
+        return answer
+
+    answer = run(scenario)
+    # The answer is honest: it is still rendering until ComfyUI stops it.
+    assert answer["status"] == "running"
+    assert [client.cancelled for client in comfy_client.created] == [[("prompt-9", True)]]
+    assert comfy_client.created[0].base_url == "http://comfyui:8188"
+    job = videos.VIDEO_GENERATION_JOBS[str(form.job_id)]
+    assert (job["status"], job["error"], job["result"]) == ("cancelled", None, None)
+    assert "form_data" not in job and "request" not in job
+
+
+def test_a_cancel_that_comes_too_late_leaves_the_finished_clip(monkeypatch, comfy_client):
+    form, events = rendering_job(monkeypatch, lambda: [{"url": "/x.mp4"}])
+
+    async def scenario():
+        events["rendering"], events["finish"] = asyncio.Event(), asyncio.Event()
+        await videos.create_video_generation_job(comfy_request(), form, studio_user())
+        await events["rendering"].wait()
+        comfy_client.on_cancel = events["finish"].set
+        await videos.cancel_video_generation_job(comfy_request(), form.job_id, studio_user())
+        await settle(str(form.job_id))
+
+    run(scenario)
+    job = videos.VIDEO_GENERATION_JOBS[str(form.job_id)]
+    assert (job["status"], job["result"]) == ("completed", [{"url": "/x.mp4"}])
+
+
+def test_the_next_job_runs_after_a_rendering_one_is_cancelled(monkeypatch, comfy_client):
+    def interrupted():
+        raise RuntimeError("The render was interrupted in ComfyUI")
+
+    first, events = rendering_job(monkeypatch, interrupted)
+    second = job_form()
+
+    async def scenario():
+        events["rendering"], events["finish"] = asyncio.Event(), asyncio.Event()
+        await videos.create_video_generation_job(comfy_request(), first, studio_user())
+        await videos.create_video_generation_job(comfy_request(), second, studio_user())
+        await events["rendering"].wait()
+        events["rendering"].clear()
+        comfy_client.on_cancel = events["finish"].set
+        await videos.cancel_video_generation_job(comfy_request(), first.job_id, studio_user())
+        await settle(str(first.job_id))
+        # The second render starts, and this time is allowed to fail on its own.
+        await events["rendering"].wait()
+        await settle(str(second.job_id))
+
+    run(scenario)
+    assert videos.VIDEO_GENERATION_JOBS[str(first.job_id)]["status"] == "cancelled"
+    # Not cancelled: nobody asked for that one to stop, so its failure is a failure.
+    job = videos.VIDEO_GENERATION_JOBS[str(second.job_id)]
+    assert (job["status"], job["error"]) == ("failed", "The render was interrupted in ComfyUI")
+
+
+def test_only_a_rendering_video_with_a_known_prompt_can_be_stopped(comfy_client):
+    not_stoppable = (409, "Only a generation that is still waiting can be cancelled.")
+
+    # Still uploading its pictures: ComfyUI has not been given a prompt yet.
+    uploading = uuid4()
+    submit(str(uploading))
+    videos.VIDEO_GENERATION_JOBS[str(uploading)]["status"] = "running"
+
+    # A portrait shares the queue but is not the studio's to stop.
+    portrait = uuid4()
+    submit(str(portrait))
+    videos.VIDEO_GENERATION_JOBS[str(portrait)].update(
+        status="running", kind="portrait", prompt_id="prompt-3"
+    )
+
+    # Finished jobs keep their prompt id; it must not make them cancellable.
+    finished = uuid4()
+    submit(str(finished))
+    videos.VIDEO_GENERATION_JOBS[str(finished)].update(status="completed", prompt_id="prompt-4")
+
+    for job_id in (uploading, portrait, finished):
+        assert answered(
+            videos.cancel_video_generation_job(comfy_request(), job_id, studio_user())
+        ) == not_stoppable
+    assert comfy_client.created == []
+
+
+def test_another_user_cannot_stop_a_rendering_video(comfy_client):
+    job_id = uuid4()
+    submit(str(job_id))
+    videos.VIDEO_GENERATION_JOBS[str(job_id)].update(status="running", prompt_id="prompt-9")
+    assert answered(
+        videos.cancel_video_generation_job(comfy_request(), job_id, studio_user("user-2"))
+    ) == (404, "Video generation job not found")
+    assert comfy_client.created == []
+    assert "cancel_requested" not in videos.VIDEO_GENERATION_JOBS[str(job_id)]

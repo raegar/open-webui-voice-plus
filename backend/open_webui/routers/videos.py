@@ -666,7 +666,10 @@ async def video_generations(
     form_data: CreateVideoForm,
     metadata: Optional[dict] = None,
     user=None,
+    on_queued=None,
 ):
+    """Render one clip and store it. on_queued, if given, is called with ComfyUI's
+    prompt id once the workflow has been accepted."""
     metadata = metadata or {}
     seed = (
         form_data.seed
@@ -742,6 +745,7 @@ async def video_generations(
         motion_lora_variant=form_data.motion_lora_variant,
         style_lora=form_data.style_lora,
         detail_lora=form_data.detail_lora,
+        on_queued=on_queued,
     )
     generation_seconds = round(time.monotonic() - render_started, 1)
     generation_metadata = {
@@ -878,9 +882,23 @@ async def _run_video_generation_job(job_id: str) -> None:
         regeneration_prompt = _resolve_regeneration_prompt(form_data, user)
         if regeneration_prompt:
             form_data.prompt = regeneration_prompt
-        job["result"] = await video_generations(request, form_data, user=user)
+
+        def note_prompt(prompt_id: str) -> None:
+            # Which ComfyUI prompt this job is: what a cancel has to name, and what
+            # ties a render left behind in ComfyUI's output folder to its job.
+            job["prompt_id"] = prompt_id
+            log.info("Video job %s is ComfyUI prompt %s", job_id, prompt_id)
+
+        job["result"] = await video_generations(
+            request, form_data, user=user, on_queued=note_prompt
+        )
         job["status"] = "completed"
     except Exception as exc:
+        if job.get("cancel_requested"):
+            # Stopped on request: the interrupted render is the outcome asked for.
+            log.info("Video generation job %s was cancelled while rendering", job_id)
+            job["status"] = "cancelled"
+            return
         log.exception("Video generation job %s failed", job_id)
         job["status"] = "failed"
         job["error"] = (
@@ -1022,16 +1040,33 @@ async def cancel_video_generation_job(
     job_id: UUID,
     user=Depends(get_verified_user),
 ):
-    """Drop a generation that has not started yet.
+    """Drop a generation that has not started, or stop one that is rendering.
 
-    A running one is left alone: it is already inside ComfyUI, and interrupting it
-    there is not something this endpoint can honestly promise.
+    A rendering video is stopped by naming its prompt to ComfyUI. The job stays
+    "running" in the answer and turns "cancelled" when ComfyUI lets go of it, a
+    poll or two later. A job whose prompt is not known yet (it is still uploading
+    its pictures), or that is not a video (a portrait), is left alone as before.
     """
     _check_video_access(request, user)
     key = str(job_id)
     job = VIDEO_GENERATION_JOBS.get(key)
     if not job or job["user_id"] != user.id:
         raise HTTPException(status_code=404, detail="Video generation job not found")
+    if (
+        job["status"] == "running"
+        and job.get("prompt_id")
+        and job.get("kind", "video") == "video"
+    ):
+        # Set first: the render may end, and be recorded, while ComfyUI is asked.
+        job["cancel_requested"] = True
+        config = request.app.state.config
+        client = ComfyUIVideoClient(
+            config.COMFYUI_VIDEO_BASE_URL,
+            config.COMFYUI_VIDEO_API_KEY,
+            config.COMFYUI_VIDEO_TIMEOUT,
+        )
+        await client.cancel_prompt(job["prompt_id"], interrupt_running=True)
+        return _public_video_job(key, job)
     if job["status"] != "queued":
         raise HTTPException(
             status_code=409,
