@@ -192,7 +192,10 @@ def get_image_model(request):
             return options["sd_model_checkpoint"]
         except Exception as e:
             log.error(f"get_image_model failed: {e!r} | url={request.app.state.config.AUTOMATIC1111_BASE_URL} | status={r.status_code if r is not None else 'no response'} | body={r.text[:500] if r is not None else ''}")
-            raise HTTPException(status_code=400, detail=ERROR_MESSAGES.DEFAULT(e))
+            error = e
+            if r is not None and not r.ok:
+                error = _upstream_error_detail(r, e)
+            raise HTTPException(status_code=400, detail=ERROR_MESSAGES.DEFAULT(error))
 
 
 class ImagesConfig(BaseModel):

@@ -704,6 +704,27 @@ def test_a1111_checkpoint_question_that_fails_stops_the_generation(backend):
     assert request.app.state.config.ENABLE_IMAGE_GENERATION is True
 
 
+@pytest.mark.parametrize(
+    "answer, reason",
+    [
+        # The proxy gave up waiting for Forge to start.
+        (FakeResponse(503, PROXY_BUSY), PROXY_BUSY["error"]),
+        (FakeResponse(502, None, text="Bad Gateway"), "HTTP 502: Bad Gateway"),
+        # A good answer that lacks the setting: the exception is all there is.
+        (FakeResponse(200, {}), "'sd_model_checkpoint'"),
+    ],
+)
+def test_a1111_checkpoint_question_reports_the_backends_reason(
+    backend, answer, reason
+):
+    backend.get_response = answer
+
+    failure = generation_failure(model=None)
+
+    assert failure.detail == f"[ERROR: {reason}]"
+    assert backend.posts == []
+
+
 def test_openai_engine_without_a_picked_model_uses_the_configured_default(backend):
     backend.post_response = FakeResponse(body={"data": [{"b64_json": PNG_B64}]})
     request = make_request(
