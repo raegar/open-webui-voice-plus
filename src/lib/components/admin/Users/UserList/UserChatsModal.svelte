@@ -8,6 +8,8 @@
 	dayjs.extend(localizedFormat);
 
 	import { getChatListByUserId, deleteChatById, getArchivedChatList } from '$lib/apis/chats';
+	import { hiddenChatIds } from '$lib/stores';
+	import { withoutHidden } from '$lib/utils/privacy';
 
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -112,7 +114,7 @@
 	})}
 	emptyPlaceholder={$i18n.t('No chats found for this user.')}
 	shareUrl={true}
-	{chatList}
+	chatList={withoutHidden(chatList, $hiddenChatIds)}
 	{allChatsLoaded}
 	{chatListLoading}
 	onUpdate={() => {

@@ -3,6 +3,8 @@
 	import { toast } from 'svelte-sonner';
 	import { getContext } from 'svelte';
 	import { deleteSharedChatById, getSharedChatList } from '$lib/apis/chats';
+	import { hiddenChatIds } from '$lib/stores';
+	import { withoutHidden } from '$lib/utils/privacy';
 
 	import ChatsModal from './ChatsModal.svelte';
 
@@ -114,7 +116,7 @@
 	title={$i18n.t('Shared Chats')}
 	emptyPlaceholder={$i18n.t('You have no shared conversations.')}
 	shareUrl={false}
-	{chatList}
+	chatList={withoutHidden(chatList, $hiddenChatIds)}
 	{allChatsLoaded}
 	{chatListLoading}
 	onUpdate={() => {

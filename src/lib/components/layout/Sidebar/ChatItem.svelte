@@ -28,8 +28,10 @@
 		currentChatPage,
 		tags,
 		selectedFolder,
-		activeChatIds
+		activeChatIds,
+		privateChatIds
 	} from '$lib/stores';
+	import { markChatPrivate } from '$lib/utils/privacy';
 
 	import ChatMenu from './ChatMenu.svelte';
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
@@ -125,6 +127,11 @@
 		});
 
 		if (res) {
+			// A copy of a private chat starts private, or work mode would show it.
+			if ($privateChatIds.has(id)) {
+				await markChatPrivate(res.id, true).catch((error) => toast.error(`${error}`));
+			}
+
 			goto(`/c/${res.id}`);
 
 			currentChatPage.set(1);
