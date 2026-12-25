@@ -71,11 +71,11 @@ The audio budget is much tighter than the image budget: three voiced characters 
 
 ### Generation timeout
 
-`COMFYUI_VIDEO_TIMEOUT` bounds how long the backend polls ComfyUI for a finished render. The 600s default is **too short for this workflow**: a 15s Ref2VA clip has been observed taking 11m33s. On timeout the poll loop simply stops, so nothing downloads the MP4 and nothing stores it as an Open WebUI file — the render sits finished in ComfyUI's `output/video/` and is invisible to the studio, because the history lists OWUI's own files, not ComfyUI's output directory.
+`COMFYUI_VIDEO_TIMEOUT` bounds how long the backend polls ComfyUI for a finished render. The 600s default is **too short for this workflow**: a 15s Ref2VA clip has been observed taking 11m33s. On timeout the wait stops (a prompt still waiting in ComfyUI's own queue is removed from it; one that is rendering is left to finish), so nothing downloads the MP4 and nothing stores it as an Open WebUI file — the render sits finished in ComfyUI's `output/video/` and is invisible to the studio, because the history lists OWUI's own files, not ComfyUI's output directory.
 
 The live container therefore pins `COMFYUI_VIDEO_TIMEOUT=2400`. The deploy script sets it explicitly rather than relying on the inherited environment. It is not persisted in the config DB (`video_generation` is `{}`), so the environment value wins; if someone ever sets it through the admin UI, the stored value takes precedence and the env var stops having an effect.
 
-**Known gap:** a timed-out job is abandoned rather than recoverable. The ComfyUI `prompt_id` is not recorded anywhere, and ComfyUI's own `/history` is in-memory and lost on restart, so once the poll gives up there is no way to reclaim the render short of importing the file by hand. Storing `prompt_id` on the job would make a timed-out generation resumable, and is the right fix if long renders stay common.
+**Known gap:** a timed-out job is abandoned rather than recoverable. Since 2026-12-25 the job records its ComfyUI `prompt_id`, logs it ("Video job X is ComfyUI prompt Y") and names it in the timeout error, so the finished file can be found by hand. Nothing re-attaches to a prompt after the wait ends or after a restart, and ComfyUI's own `/history` is in-memory and lost when it restarts.
 
 ### LoRA toggles and how to roll back
 
@@ -189,7 +189,7 @@ minimax_h3_video_vae_fp16.safetensors
 minimax_h3_audio_vae_fp32.safetensors
 ```
 
-The workflow uses the tested FL2VA graph, including node `105:104` (`MiniMaxH3ImageToVideo`) and optional `LoadImage` nodes `114` (first frame) and `115` (last frame). Uploaded images receive unique names such as `owui-video-<uuid>-<filename>` via ComfyUI `/upload/image` with `overwrite=false`.
+The workflow uses the tested FL2VA graph, including node `105:104` (`MiniMaxH3ImageToVideo`) and optional `LoadImage` nodes `114` (first frame) and `115` (last frame). Uploaded pictures and voices are named by content, `owui-video-<32 hex of the SHA-256><ext>`, via ComfyUI `/upload/image` with `overwrite=false`: ComfyUI keeps the existing file when the bytes match, so a reference used in many clips is stored once. Files uploaded before 2026-12-25 are named `owui-video-<32 hex>-<filename>` and are still in ComfyUI's input folder; nothing deletes them.
 
 Reference mode uses the official `MiniMaxH3ReferenceToVideo` graph and dedicated Ref2VA diffusion model. Ordered `LoadImage` nodes are wired into `ref_images.ref_image_0` through `ref_images.ref_image_8`; `ref_image_size` is `match`.
 
@@ -238,7 +238,7 @@ Two details in the guard matter. First, `taskkill` and `schtasks` are called wit
 
 The live scripts sit untracked in `C:\AI\ComfyUI-H3`, an upstream ComfyUI clone. Copies are versioned in this repo at `scripts/comfyui/`; keep the two in sync when either changes. The guard's parameters (`-Port`, `-LaunchTask`, `-StateDir`, `-FailuresBeforeRestart`, `-StartupGraceMinutes`, `-HttpTimeoutSec`, `-IdleMinutesBeforeUnload`, `-UnloadThresholdMB`) exist so it can be tested against a dummy listener on a spare port without touching the real ComfyUI.
 
-**A ComfyUI outage surfaces in OWUI as a misleading error.** `host.docker.internal` resolves to both an IPv4 and an IPv6 address inside the container, and Python reports the IPv6 attempt, so the user sees `[Errno 101] Network is unreachable` against `/upload/image` rather than a connection refused. That reads like broken Docker networking. Check whether anything is listening on 8188 before investigating the network.
+**A ComfyUI outage now reads "ComfyUI is not answering at <url>. Check that it is running."** The raw error behind it is misleading: `host.docker.internal` resolves to both an IPv4 and an IPv6 address inside the container, and Python reports the IPv6 attempt, so the log shows `[Errno 101] Network is unreachable` rather than a connection refused. That reads like broken Docker networking. Check whether anything is listening on 8188 before investigating the network.
 
 ## OpenRouter preset connections
 
@@ -406,7 +406,7 @@ Never use `docker rm -v` here: the `open-webui` volume contains user data. Plain
 
 ## Changes on 2026-12-25
 
-A review of the fork's own code, fixed in small tested commits (`git log 30269ec3e..5205dd12f`). Where each area's logic now lives:
+A review of the fork's own code, fixed in small tested commits (`git log 30269ec3e..HEAD`). Where each area's logic now lives:
 
 - **Work mode and private chats.** The decisions are pure functions in `src/lib/utils/workMode.ts` (`withoutHidden`, `shouldAnnounce`, `applyPrivateChange`, `refreshDue`); `privacy.ts` holds the store and requests. The root layout asks `shouldAnnounce` before any sound, toast or notification. A private mark reaches the user's other pages as a `chat:private` socket event from `routers/privacy.py`; pages also reload the ids on reconnect and on becoming visible. Still open: the first load fails open if `GET /privacy/chats` fails.
 - **Background task prompts and memory.** Task requests (titles, tags, follow-ups, image prompts) go through `run_task_inlet()` in `routers/tasks.py`, which sends an empty filter selection, so the memory pipeline never sees them. `middleware.py` strips `filter_ids` and `terminal_id` after the inlet stages so providers never receive them, and no longer logs chat text.
@@ -414,9 +414,10 @@ A review of the fork's own code, fixed in small tested commits (`git log 30269ec
 - **Scheduled jobs.** A run saves its prompt and a reply placeholder linked both ways into the chat's message tree (`utils/incoming_messages.py`: `append_exchange`, `settle_reply`, `usable_leaf_id`, `heal_chain`), calls the model with a 30-minute limit, writes the answer or the error onto the reply, then emits `chat:message:incoming`. Runs are serial per chat and a job never runs twice at once. Form rules are in `utils/schedule_rules.py` (`clean_job_fields` refuses with a 400 and a sentence; `runs_on` decides firing days and is deliberately more lenient). `POST /scheduled-jobs/{id}/enabled` toggles without re-checking the other fields.
 - **Video Studio.** Pure logic is in tested modules under `src/lib/utils/videoStudio/` (queue following, clip mode, job ids, sent briefs, prompt-model persistence, reference sheet) and `voiceCasting.ts` (voice pruning no longer deletes dialogue). In the page, `sceneCharacters` and `sceneVoices` are derived from `sceneRoster` and the attached pictures and must never be assigned; they are used only in reference mode, through `sheetInUse` and `voicesInUse`.
 - **Voice mode (call screen v1.3.1).** The Whisper noise filter is `src/lib/utils/whisperHallucination.ts` with tables of sentences that must pass and noise that must be dropped; change the tables with the rule. The playback loop's decision is `nextSpeechStep` in `src/lib/utils/speechQueue.ts`. The overlay guards itself with `active()`, pauses the recorder while muted and releases its wake lock on close. Not tried with a microphone: mute mid-utterance on iPhone Safari. Still open: a recorder can be orphaned after a manual send; an interrupt while the next sentence is being fetched does not cancel the queue; `Chat.svelte` sends no `chat:finish` for a failed or cancelled reply.
+- **Video backend.** The ComfyUI client (`utils/videos/comfyui.py`) has `queue_prompt`, `wait_for_output`, `download_output`, `cancel_prompt` and `free_memory`, shared by clips and portraits. Its errors are plain sentences (`ComfyUIUnavailableError`, `ComfyUIVideoTimeout`). The wait survives four failed polls in a row, fails at once on an interrupted, errored or empty run, and gives a prompt up as lost after three `/queue` checks that do not list it (a ComfyUI restart). In `routers/videos.py` the history reads four columns through `_iter_user_file_rows` and `_history_item`, with `mode` from `_derive_mode`; file types come from explicit tables. `DELETE /generations/jobs/{id}?interrupt=true` stops a rendering clip; the page does not send it yet, and without the flag a running job still answers 409. In `models/video_characters.py`, `attach()` places a profile after the last one and `get_for_chat` skips an attached entry whose kind is outfit. Still open: a cancel request recorded before a real failure shows the job as cancelled; the start-up migration deletes chat links to entries of kind outfit, so a profile switched to Outfit by mistake loses its place at the next restart; ComfyUI keeps its own copy of every render and reference, which Open WebUI cannot delete.
 - **Interface text.** `src/lib/i18n/keys.test.ts` fails when a literal `i18n.t('...')` key would be cut by i18next (a single word ending in `:`, or a `.` before any space).
 
-The audit behind this found more than was fixed. Not started: video and Game Master backends, images router, memories page and store, the characters and Game Master panels, chat rendering performance, and the README.
+The audit behind this found more than was fixed. Not started: Game Master backend, images router, memories page and store, the characters and Game Master panels, chat rendering performance, and the README.
 
 ## Known limitations and next work
 
