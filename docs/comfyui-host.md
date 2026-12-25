@@ -1,0 +1,40 @@
+# ComfyUI on the host: autostart and crash watchdog
+
+Video Studio and the Game Master's portraits depend on a ComfyUI that runs natively on the Windows host. This document records how it is kept running and why the scheduled tasks are set up the way they are. The graph the app sends to it is described in [video-studio.md](video-studio.md#comfyui-assumptions).
+
+From the container, ComfyUI is `http://host.docker.internal:8188`; on the host it is `http://127.0.0.1:8188`.
+
+## Autostart and crash watchdog
+
+ComfyUI is a native Windows install at `C:\AI\ComfyUI-H3`, not a container. Two scheduled tasks keep it up, and the split between them is deliberate:
+
+| Task                   | Principal                           | Triggers                         | Action                                                                                            |
+| ---------------------- | ----------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `ComfyUI-H3-Autostart` | S4U (`<your Windows user>`)         | logon (30 s delay) + every 5 min | `powershell.exe ... -File C:\AI\ComfyUI-H3\watchdog_guard.ps1`                                    |
+| `ComfyUI-H3-Launch`    | Interactive (`<your Windows user>`) | none — run on demand             | `cmd.exe /c start "MiniMax H3 - ComfyUI" /min cmd.exe /c C:\AI\ComfyUI-H3\start_h3_autostart.bat` |
+
+`watchdog_guard.ps1` checks whether ComfyUI is up and, only if it is not, calls `schtasks /run /tn ComfyUI-H3-Launch`. The guard never shows a window; the launcher is the only part allowed to.
+
+**Why the guard runs S4U.** A task with an interactive logon type runs in the user's desktop session, so whatever it starts puts a console on screen — a visible flash every 5 minutes, which is intolerable while screen recording. An S4U ("run whether user is logged on or not") principal runs it off-session with no window at all. Setting an S4U principal **requires elevation**; `Set-ScheduledTask` from a normal session fails with `Access is denied`. There is a `watchdog_guard.vbs` beside the script that achieves the same hiding through `wscript.exe` (a GUI-subsystem host, so no console is created) without needing elevation. It is unreferenced while S4U is in place and kept only as a fallback, since VBScript is deprecated in Windows 11.
+
+**Why the launcher is a separate task.** ComfyUI's own console should be visible when it genuinely starts, and only then. Keeping the launch in its own on-demand task also means the guard can stay silent and window-free without hiding ComfyUI itself.
+
+**The launcher action must invoke the batch file through `cmd.exe /c`.** `START` runs a _batch file_ with `cmd /k`, which deliberately leaves the console open after the script exits — documented in `start /?`. Pointing the action straight at the `.bat` strands a dead window on every launch. Naming `cmd.exe` as the target makes `START` treat it as a program and use `/c`. The tradeoff is that a failed launch no longer leaves its error on screen; read `user\comfyui.log` and the Windows Application event log instead.
+
+**Two guards against duplicate copies.** `watchdog_guard.ps1` checks the listening port _and_ for a running `python.exe main.py`, because the port binds before model loading finishes and a tick in that gap would otherwise fire a second copy that loads models, fails to bind, and exits. `start_h3_autostart.bat` repeats the port check itself, so a manual run is safe too. Task Scheduler's `MultipleInstances` cannot help here: the launcher's action returns as soon as `start` has spawned the process.
+
+Task Scheduler's own `RestartCount` cannot do the watchdog's job either, for the same reason — every run is recorded as success, so a crash never looks like a failure.
+
+Keep the 5-minute repetition on one trigger only. Putting it on both the logon and time triggers fires the task twice per interval.
+
+ComfyUI crashes are a known, separate problem: `python.exe` / `python312.dll`, exception `0xC0000005`, typically during VAE decode, on a 32 GB machine using the launcher's conservative sub-48 GB flag path. The watchdog restores the service within 5 minutes, but any generation in flight is lost.
+
+**Hangs, not just crashes.** On 2026-10-08 ComfyUI hung for 14 hours while loading the Z-Image text encoder for a Game Master portrait. The last log line was a comfy-aimdo `WDDM VRAM query failed` warning, and the process was stuck in a GPU driver call: it held port 8188, answered no HTTP, and took about a minute to unwind even after being force-ended. The old guard only checked that the port was bound, so it saw this as healthy. Since 2026-10-09 the guard also asks `/system_stats` (20 s timeout) on every tick. After three unanswered ticks in a row (about 10 minutes) it ends the process that owns the port and its venv launcher stub, waits up to two minutes for the port to free, and runs `ComfyUI-H3-Launch`. A process younger than 10 minutes is left alone while it starts. Failed checks and restarts go to `C:\AI\ComfyUI-H3\user\watchdog.log`, with the running count in `watchdog_state.json` beside it.
+
+Two details in the guard matter. First, `taskkill` and `schtasks` are called without `2>&1`: under `$ErrorActionPreference = 'Stop'`, Windows PowerShell 5.1 turns a native command's stderr into a terminating error, and `taskkill` does complain about a process stuck in a driver call, which would abort the guard before it relaunched. Second, it only ends the process holding the port, never every `python.exe`.
+
+**Idle VRAM is freed, because stopping ComfyUI by hand does not stick.** ComfyUI keeps its models in VRAM after a job finishes and has no timeout of its own. On 2026-11-19 an idle ComfyUI was found holding about 13 GB of the 16 GB card, which starved games: RTX Remix got about 2.7 GB and paged every frame. Closing ComfyUI is not a fix, since the guard relaunches it within 5 minutes. So on each tick where ComfyUI answers, the guard also checks whether it is idle. ComfyUI counts as busy when `/queue` has anything running or pending, or when the newest `/history?max_items=1` entry differs from the last one seen. The history check catches short jobs, like portraits, that start and finish between two ticks. After `-IdleMinutesBeforeUnload` (default 10, so 10 to 15 minutes in practice; 0 turns it off) with no activity, it reads the port owner's dedicated VRAM from the `\GPU Process Memory(*)\Dedicated Usage` counters. If that is at least `-UnloadThresholdMB` (default 1024; an empty ComfyUI holds about 200 MB), or the counters cannot be read, it POSTs `/free` with `unload_models` and `free_memory`, once per idle spell. ComfyUI's worker acts on those flags immediately when idle. The cost is a model reload on the first job after a quiet spell. Unloads are logged to `watchdog.log`, and the idle clock (`lastBusy`, `lastPromptId`, `unloaded`) lives in `watchdog_state.json` alongside `failures`.
+
+The live scripts sit untracked in `C:\AI\ComfyUI-H3`, an upstream ComfyUI clone. Copies of `watchdog_guard.ps1` and `start_h3_autostart.bat` are versioned in this repo at `scripts/comfyui/`; keep the two in sync when either changes. `watchdog_guard.vbs`, mentioned above, is not versioned here. The guard's parameters (`-Port`, `-LaunchTask`, `-StateDir`, `-FailuresBeforeRestart`, `-StartupGraceMinutes`, `-HttpTimeoutSec`, `-IdleMinutesBeforeUnload`, `-UnloadThresholdMB`) exist so it can be tested against a dummy listener on a spare port without touching the real ComfyUI.
+
+**A ComfyUI outage now reads "ComfyUI is not answering at <url>. Check that it is running."** The raw error behind it is misleading: `host.docker.internal` resolves to both an IPv4 and an IPv6 address inside the container, and Python reports the IPv6 attempt, so the log shows `[Errno 101] Network is unreachable` rather than a connection refused. That reads like broken Docker networking. Check whether anything is listening on 8188 before investigating the network.

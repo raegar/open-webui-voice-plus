@@ -420,5 +420,5 @@ Where the build differs from the design above, and why:
 ## Open questions
 
 - **Should the GM's state be editable directly?** Table talk now covers corrections ("Sam doesn't know that yet"), and the GM applies them itself, which keeps the state consistent. Direct editing can wait until table talk proves not to be enough.
-- **Does Ref2VA hold a Z-Image likeness?** The portrait itself is proven (see the measurements above). Still to check before building the handoff: use a portrait as a reference in Video Studio and confirm the face survives into the clip.
+- **Does Ref2VA hold a Z-Image likeness?** The portrait itself is proven (see the measurements above). The handoff has since been built (stage 6). Whether the face survives into a clip when a portrait is used as a reference in Video Studio has not been recorded here; it was unverified as of 2026-12-25.
 - **Dice.** A DM leans on dice for uncertain outcomes. The GM could roll for risky attempts and show the roll in the transcript, which would make "the world decides" feel fair rather than arbitrary. Worth trying once the core loop works.
