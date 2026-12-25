@@ -403,3 +403,203 @@ def test_image_data_from_a_url_is_fetched(monkeypatch):
         b"jpeg-bytes",
         "image/jpeg",
     )
+
+
+def test_image_data_from_a_url_that_is_not_an_image_is_a_pair_of_nones(monkeypatch):
+    # Every caller unpacks two values, so a bare None would raise a TypeError.
+    response = FakeResponse(headers={"content-type": "text/html"})
+    monkeypatch.setattr(images.requests, "get", lambda *a, **k: response)
+
+    assert images.get_image_data("http://images.test/a") == (None, None)
+
+
+def test_image_data_that_cannot_be_decoded_is_a_pair_of_nones():
+    # Three characters are not a whole base64 group, so decoding fails.
+    assert images.get_image_data("data:image/png;base64,abc") == (None, None)
+
+
+def test_upload_refuses_missing_image_data_with_a_readable_reason():
+    with pytest.raises(ValueError, match="no usable image data"):
+        images.upload_image(make_request(), None, None, {}, ADMIN)
+
+
+# --- the reason a backend gives for a failure ---------------------------------
+
+PROXY_BUSY = {"error": "Forge took too long to load, please try again"}
+FORGE_CRASH = {
+    "error": "RuntimeError",
+    "detail": "",
+    "body": "",
+    "errors": "CUDA out of memory",
+}
+FORGE_REFUSAL = {"error": "HTTPException", "detail": "Sampler not found", "errors": ""}
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        (FakeResponse(503, PROXY_BUSY), PROXY_BUSY["error"]),
+        (FakeResponse(500, FORGE_CRASH), "CUDA out of memory"),
+        (FakeResponse(404, FORGE_REFUSAL), "Sampler not found"),
+        (FakeResponse(400, {"error": {"message": " bad size "}}), "bad size"),
+        (FakeResponse(422, {"detail": "prompt is required"}), "prompt is required"),
+        (FakeResponse(500, {"message": "quota exceeded"}), "quota exceeded"),
+        # Nothing readable in the body: the caller's own reason is used.
+        (FakeResponse(500, {"error": {"code": 7}}), "the fallback"),
+        (FakeResponse(500, {"detail": [{"msg": "x"}]}), "the fallback"),
+        (FakeResponse(500, ["not", "an", "object"]), "the fallback"),
+        (FakeResponse(502, None, text=""), "the fallback"),
+        (None, "the fallback"),
+    ],
+)
+def test_upstream_error_detail_finds_the_readable_reason(response, expected):
+    assert images._upstream_error_detail(response, "the fallback") == expected
+
+
+def test_upstream_error_detail_of_a_non_json_body_is_its_status_and_start():
+    page = "<html><body>Bad Gateway</body></html>" + "x" * 500
+    detail = images._upstream_error_detail(FakeResponse(502, None, text=page), "f")
+
+    assert detail.startswith("HTTP 502: <html><body>Bad Gateway")
+    assert len(detail) == len("HTTP 502: ") + 200
+
+
+def test_upstream_error_detail_accepts_an_exception_as_the_fallback():
+    error = RuntimeError("503 Server Error")
+    assert images._upstream_error_detail(None, error) == "503 Server Error"
+
+
+def generation_failure(request=None, **form):
+    form.setdefault("model", "modelA.safetensors")
+    with pytest.raises(images.HTTPException) as failure:
+        generate(request or make_request(), **form)
+    assert failure.value.status_code == 400
+    return failure.value
+
+
+@pytest.mark.parametrize(
+    "response, reason",
+    [
+        (FakeResponse(503, PROXY_BUSY), PROXY_BUSY["error"]),
+        (FakeResponse(500, FORGE_CRASH), "CUDA out of memory"),
+        (FakeResponse(404, FORGE_REFUSAL), "Sampler not found"),
+        (FakeResponse(502, None, text="Bad Gateway"), "HTTP 502: Bad Gateway"),
+        (FakeResponse(500, None), "The image backend answered HTTP 500"),
+    ],
+)
+def test_a1111_failure_reports_the_backends_reason(backend, response, reason):
+    backend.post_response = response
+
+    failure = generation_failure()
+
+    assert failure.detail == f"[ERROR: {reason}]"
+    assert backend.uploads == []
+
+
+def test_a1111_answer_without_images_is_a_failure_not_a_crash(backend):
+    backend.post_response = FakeResponse(200, {"info": "{}"})
+
+    assert "returned no images" in generation_failure().detail
+
+
+def test_a1111_answer_without_images_reports_a_reason_the_body_gives(backend):
+    backend.post_response = FakeResponse(200, {"error": "queue is full"})
+
+    assert generation_failure().detail == "[ERROR: queue is full]"
+
+
+def test_a1111_answer_that_is_not_json_is_a_failure_not_a_crash(backend):
+    backend.post_response = FakeResponse(200, None, text="<html>ok</html>")
+
+    assert generation_failure().detail.startswith("[ERROR: Expecting value")
+
+
+def test_failure_after_a_good_answer_reports_the_failure_not_the_answer(
+    backend, monkeypatch
+):
+    # The backend answered 200 with a picture; saving it is what went wrong.
+    def failing_upload(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(images, "upload_image", failing_upload)
+
+    assert generation_failure().detail == "[ERROR: disk full]"
+
+
+def test_a1111_picture_that_cannot_be_decoded_is_reported_readably(monkeypatch):
+    # The real upload_image runs here: it must refuse before it stores anything.
+    response = FakeResponse(200, {"images": ["abc"], "info": "{}"})
+    monkeypatch.setattr(images.requests, "post", lambda *a, **k: response)
+
+    assert "no usable image data" in generation_failure().detail
+
+
+def test_connection_failure_reports_the_exception(monkeypatch):
+    def refused(*args, **kwargs):
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(images.requests, "post", refused)
+
+    assert generation_failure().detail == "[ERROR: connection refused]"
+
+
+def test_chat_status_line_shows_the_backends_reason(backend):
+    # Chat image generation reads the router's failure through this helper.
+    from open_webui.utils.middleware import image_failure_status
+
+    backend.post_response = FakeResponse(503, PROXY_BUSY)
+
+    assert image_failure_status(generation_failure()) == (
+        "Image generation failed: Forge took too long to load, please try again"
+    )
+
+
+# --- image edits report failures the same way ---------------------------------
+
+
+def edit_failure(monkeypatch, response):
+    request = make_request(
+        IMAGE_EDIT_ENGINE="openai",
+        IMAGE_EDIT_MODEL="edit-model",
+        IMAGE_EDIT_SIZE="",
+        IMAGES_EDIT_OPENAI_API_BASE_URL="http://edits.test/v1",
+        IMAGES_EDIT_OPENAI_API_KEY="",
+        IMAGES_EDIT_OPENAI_API_VERSION="",
+    )
+    posts = []
+
+    def fake_post(*args, **kwargs):
+        posts.append(kwargs)
+        return response
+
+    monkeypatch.setattr(images.requests, "post", fake_post)
+    monkeypatch.setattr(images, "ENABLE_FORWARD_USER_INFO_HEADERS", False)
+    form = images.EditImageForm(
+        image="data:image/png;base64," + PNG_B64, prompt="make the door blue"
+    )
+
+    with pytest.raises(images.HTTPException) as failure:
+        asyncio.run(images.image_edits(request, form, user=ADMIN))
+
+    assert posts[0]["url"] == "http://edits.test/v1/images/edits"
+    assert failure.value.status_code == 400
+    return failure.value.detail
+
+
+@pytest.mark.parametrize(
+    "response, reason",
+    [
+        (FakeResponse(400, {"error": {"message": "bad size"}}), "bad size"),
+        (FakeResponse(503, {"error": "edit backend is busy"}), "edit backend is busy"),
+        (FakeResponse(502, None, text="Bad Gateway"), "HTTP 502: Bad Gateway"),
+    ],
+)
+def test_edit_failure_reports_the_backends_reason(monkeypatch, response, reason):
+    assert edit_failure(monkeypatch, response) == f"[ERROR: {reason}]"
+
+
+def test_edit_failure_after_a_good_answer_reports_the_failure(monkeypatch):
+    # 200 without the expected "data": the KeyError is the message, not the body.
+    detail = edit_failure(monkeypatch, FakeResponse(200, {"created": 1}))
+
+    assert detail == "[ERROR: 'data']"

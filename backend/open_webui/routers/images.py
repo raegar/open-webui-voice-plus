@@ -102,6 +102,35 @@ def _resolve_regeneration_prompt(form_data, user) -> tuple[Optional[str], Option
     return None, None
 
 
+def _upstream_error_detail(r, fallback) -> str:
+    """The most readable failure reason in an image backend's error response.
+
+    Handles OpenAI ({"error": {"message": ...}}), A1111/Forge
+    ({"error": "RuntimeError", "errors": "..."}), FastAPI ({"detail": "..."}),
+    the Forge proxy ({"error": "..."}) and non-JSON bodies.
+    """
+    if r is None:
+        return str(fallback)
+    try:
+        data = r.json()
+    except Exception:
+        text = (getattr(r, "text", "") or "").strip()
+        return f"HTTP {r.status_code}: {text[:200]}" if text else str(fallback)
+    if isinstance(data, dict):
+        error = data.get("error")
+        if isinstance(error, dict):
+            message = error.get("message")
+            if isinstance(message, str) and message.strip():
+                return message.strip()
+        for key in ("errors", "detail", "message"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        if isinstance(error, str) and error.strip():
+            return error.strip()
+    return str(fallback)
+
+
 def set_image_model(request: Request, model: str):
     log.info(f"Setting image model to {model}")
     request.app.state.config.IMAGE_GENERATION_MODEL = model
@@ -549,7 +578,7 @@ def get_image_data(data: str, headers=None):
                 return r.content, mime_type
             else:
                 log.error("Url does not point to an image.")
-                return None
+                return None, None
         else:
             if "," in data:
                 header, encoded = data.split(",", 1)
@@ -565,6 +594,9 @@ def get_image_data(data: str, headers=None):
 
 
 def upload_image(request, image_data, content_type, metadata, user, db=None):
+    if image_data is None:
+        # get_image_data could not load or decode what the backend returned.
+        raise ValueError("The image backend returned no usable image data.")
     image_format = mimetypes.guess_extension(content_type)
     file = UploadFile(
         file=io.BytesIO(image_data),
@@ -898,7 +930,18 @@ async def image_generations(
                 timeout=180,
             )
 
+            # Forge and its proxy answer a failure with a JSON body that has no images.
+            if not r.ok:
+                raise Exception(
+                    _upstream_error_detail(
+                        r, f"The image backend answered HTTP {r.status_code}"
+                    )
+                )
             res = r.json()
+            if not isinstance(res, dict) or "images" not in res:
+                raise Exception(
+                    _upstream_error_detail(r, "The image backend returned no images")
+                )
             log.debug(f"res: {res}")
 
             images = []
@@ -916,10 +959,10 @@ async def image_generations(
             return images
     except Exception as e:
         error = e
-        if r != None:
-            data = r.json()
-            if "error" in data:
-                error = data["error"]["message"]
+        # Only a failed answer is read for its reason: after a 200 the exception
+        # (a bad upload, an unreadable image) is the message.
+        if r is not None and not r.ok:
+            error = _upstream_error_detail(r, e)
         raise HTTPException(status_code=400, detail=ERROR_MESSAGES.DEFAULT(error))
 
 
@@ -1230,13 +1273,7 @@ async def image_edits(
             return images
     except Exception as e:
         error = e
-        if r != None:
-            data = r.text
-            try:
-                data = json.loads(data)
-                if "error" in data:
-                    error = data["error"]["message"]
-            except Exception:
-                error = data
+        if r is not None and not r.ok:
+            error = _upstream_error_detail(r, e)
 
         raise HTTPException(status_code=400, detail=ERROR_MESSAGES.DEFAULT(error))
