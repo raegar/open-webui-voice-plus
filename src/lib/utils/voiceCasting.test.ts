@@ -28,7 +28,7 @@ Quiet room tone.
 non_diegetic_music:
 N/A`;
 
-const definitions = `- <Subject 1> (Ada): A woman in her thirties. <Picture 1>. Voice: <Audio 1> (timbre and delivery only).
+const definitions = `- <Subject 1> (Nina): A woman in her thirties. <Picture 1>. Voice: <Audio 1> (timbre and delivery only).
 - <Subject 2> (Ben): A tall man in his forties. <Picture 2>, <Picture 3>. His voice is <Audio 2>, providing timbre only.
 - <Subject 3> (Cole): A man in his early thirties with dark hair. <Picture 4>. No voice recording; a low, gravelly baritone.`;
 
@@ -46,7 +46,7 @@ describe('voice casting', () => {
 		const text = brief(
 			definitions,
 			`[Shot 1] A two-shot of <Subject 1> and <Subject 2>. <Subject 1> whispers <d>[English] Maybe we shouldn't.</d> <Subject 2> leans closer.
-[Shot 2] At 00:06.000 The door swings open. <Subject 3> shouts <d>[English] Ada!</d>`
+[Shot 2] At 00:06.000 The door swings open. <Subject 3> shouts <d>[English] Nina!</d>`
 		);
 		expect(dialogueSpeakers(text)).toEqual(new Set([1, 3]));
 	});
@@ -54,7 +54,7 @@ describe('voice casting', () => {
 	it('gives up when a line has no tagged speaker in its sentence', () => {
 		const text = brief(
 			definitions,
-			`[Shot 1] <Subject 3> strides in. He shouts <d>[English] Ada!</d>`
+			`[Shot 1] <Subject 3> strides in. He shouts <d>[English] Nina!</d>`
 		);
 		expect(dialogueSpeakers(text)).toBeNull();
 	});
@@ -63,7 +63,7 @@ describe('voice casting', () => {
 		const text = brief(
 			definitions,
 			`[Shot 1] <Subject 1> whispers <d>[English] Maybe we shouldn't.</d>
-[Shot 2] At 00:06.000 <Subject 3> shouts <d>[English] Ada!</d> <Subject 2> steps back.`
+[Shot 2] At 00:06.000 <Subject 3> shouts <d>[English] Nina!</d> <Subject 2> steps back.`
 		);
 		const result = pruneUnspokenVoices(text, ['voice-ada', 'voice-ben']);
 		expect(result.voiceIds).toEqual(['voice-ada']);
@@ -100,7 +100,7 @@ describe('voice casting', () => {
 	it('keeps every voice when the speakers cannot be told apart', () => {
 		const text = brief(
 			definitions,
-			`[Shot 1] <Subject 3> strides in. He shouts <d>[English] Ada!</d>`
+			`[Shot 1] <Subject 3> strides in. He shouts <d>[English] Nina!</d>`
 		);
 		const result = pruneUnspokenVoices(text, ['voice-ada', 'voice-ben']);
 		expect(result).toEqual({ brief: text, voiceIds: ['voice-ada', 'voice-ben'], dropped: 0 });

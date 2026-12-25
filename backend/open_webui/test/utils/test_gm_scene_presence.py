@@ -21,7 +21,7 @@ STATE = {
         {"id": "n2", "name": "Nell", "status": "on_stage", "look": "red scarf"},
         {"id": "n3", "name": "Ivo", "status": "on_stage", "look": "blue cap"},
         {"id": "n4", "name": "Rook", "status": "entering", "look": "bald"},
-        {"id": "n5", "name": "Ada", "status": "planned", "look": "dark curls"},
+        {"id": "n5", "name": "Nina", "status": "planned", "look": "dark curls"},
     ],
 }
 
@@ -36,7 +36,7 @@ def test_player_leaving_alone_marks_everyone_left_behind_off_stage_without_expli
 
     assert statuses(result) == {
         "Marek": "off_stage", "Nell": "off_stage", "Ivo": "off_stage",
-        "Rook": "entering", "Ada": "planned",
+        "Rook": "entering", "Nina": "planned",
     }
     assert result["scene"] == {"location": "the corridor", "npc_ids": []}
     assert result["npcs"][0]["look"] == "grey coat"
@@ -78,11 +78,11 @@ def test_current_roster_overrides_a_stale_on_stage_patch():
 def test_current_roster_can_include_an_npc_added_in_this_plan():
     plan = {
         "scene": {"location": "the corridor", "npc_ids": ["n6"]},
-        "update": {"npcs": [{"id": "n6", "name": "Jay", "status": "on_stage"}]},
+        "update": {"npcs": [{"id": "n6", "name": "Otto", "status": "on_stage"}]},
     }
     assert plan_needs_repair(STATE, plan) is False
     result = apply_plan(STATE, plan)
-    assert statuses(result)["Jay"] == "on_stage"
+    assert statuses(result)["Otto"] == "on_stage"
     assert statuses(result)["Marek"] == "off_stage"
 
 
