@@ -17,6 +17,26 @@ class ComfyUIUnavailableError(ComfyUIVideoError):
     """ComfyUI did not answer at all: stopped, restarting or hung."""
 
 
+class ComfyUIVideoTimeout(ComfyUIVideoError):
+    """The render was still going when the time allowed for it ran out."""
+
+
+# How the wait for a render copes with a ComfyUI that misbehaves.
+# Progress checks in a row that may fail before the wait gives up. One slow answer
+# while ComfyUI is busy must not abandon a render that is still running; a ComfyUI
+# that is gone refuses at once, so this many refusals pass in a few seconds.
+MAX_POLL_FAILURES = 5
+# ComfyUI keeps its queue and history in memory, so after it restarts it has no
+# record of the prompt and would be asked about it until the timeout. A live prompt
+# is always either in its queue or in its history, so when the history does not know
+# it, the queue is looked at on every Nth check, and the prompt is given up as lost
+# when this many looks in a row do not find it.
+LOST_PROMPT_CHECK_EVERY = 5
+LOST_PROMPT_MISSES = 3
+# Tries at fetching a finished output, which nothing else would ever collect.
+DOWNLOAD_ATTEMPTS = 3
+
+
 # MiniMaxH3ReferenceToVideo caps standalone ref_audios at 3 (see its Autogrow template).
 MAX_REFERENCE_AUDIOS = 3
 
@@ -589,13 +609,34 @@ def output_content_type(response, filename: str, family: str, default: str) -> s
 
 
 def _execution_error(history_entry: dict) -> Optional[str]:
-    status = history_entry.get("status", {})
-    for message in reversed(status.get("messages", [])):
-        if isinstance(message, list) and len(message) > 1 and message[0] == "execution_error":
+    """Why a prompt ended without success, or None while it is running or went well.
+
+    ComfyUI records a failed node as an execution_error message and a stopped
+    prompt (its own Cancel button, or /interrupt) as execution_interrupted. Both
+    leave status_str "error" with completed false, so neither flag is waited for.
+    """
+    status = history_entry.get("status")
+    if not isinstance(status, dict):
+        return None
+    messages = status.get("messages")
+    interrupted = False
+    for message in reversed(messages if isinstance(messages, list) else []):
+        if not (isinstance(message, (list, tuple)) and len(message) > 1):
+            continue
+        if message[0] == "execution_error":
             details = message[1] if isinstance(message[1], dict) else {}
-            return details.get("exception_message") or details.get("node_type") or "ComfyUI execution failed"
-    if status.get("completed") and status.get("status_str") not in (None, "success"):
-        return f"ComfyUI execution finished with status {status.get('status_str')}"
+            return (
+                _one_line(details.get("exception_message"), 500)
+                or _one_line(details.get("node_type"), 100)
+                or "ComfyUI execution failed"
+            )
+        if message[0] == "execution_interrupted":
+            interrupted = True
+    if interrupted:
+        return "The render was interrupted in ComfyUI"
+    status_str = status.get("status_str")
+    if status_str not in (None, "success"):
+        return f"ComfyUI execution finished with status {status_str}"
     return None
 
 
@@ -742,6 +783,116 @@ class ComfyUIVideoClient:
             )
         return prompt_id
 
+    async def _prompt_in_queue(self, prompt_id: str) -> Optional[bool]:
+        """Whether ComfyUI has the prompt waiting or running. None when it could
+        not be asked, which must never count as the prompt being gone."""
+        try:
+            response = await self._request("GET", "/queue")
+            _raise_for_comfyui(response, "ComfyUI could not list its queue")
+            queue = response.json()
+            items = list(queue.get("queue_running") or []) + list(
+                queue.get("queue_pending") or []
+            )
+            # Each item is [number, prompt_id, ...].
+            return any(
+                isinstance(item, (list, tuple)) and len(item) > 1 and item[1] == prompt_id
+                for item in items
+            )
+        except Exception:
+            return None
+
+    async def wait_for_output(
+        self,
+        prompt_id: str,
+        find_output: Callable[[dict], Optional[dict]],
+        timeout: float,
+        poll_interval: float,
+        what: str = "video",
+    ) -> dict:
+        """Wait for a queued prompt and return the output find_output picks from it.
+
+        Raises ComfyUIVideoTimeout when the time runs out, and ComfyUIVideoError as
+        soon as the prompt can no longer produce anything: it failed, was
+        interrupted, finished with nothing saved, or ComfyUI lost it or went away.
+        """
+        deadline = time.monotonic() + timeout
+        failures = unknown_polls = misses = 0
+        while time.monotonic() < deadline:
+            try:
+                response = await self._request("GET", f"/history/{prompt_id}")
+                _raise_for_comfyui(response, f"ComfyUI could not report on the {what}")
+                history = response.json()
+                if not isinstance(history, dict):
+                    raise ValueError("ComfyUI history was not an object")
+            except (ComfyUIVideoError, requests.RequestException, ValueError) as exc:
+                failures += 1
+                if failures >= MAX_POLL_FAILURES:
+                    raise ComfyUIVideoError(
+                        f"ComfyUI stopped answering while the {what} was rendering"
+                    ) from exc
+                await self.sleep(poll_interval)
+                continue
+            failures = 0
+            entry = history.get(prompt_id)
+            if isinstance(entry, dict) and entry:
+                error = _execution_error(entry)
+                if error:
+                    raise ComfyUIVideoError(error)
+                output = find_output(entry)
+                if output:
+                    return output
+                status = entry.get("status")
+                if isinstance(status, dict) and status.get("status_str") == "success":
+                    raise ComfyUIVideoError(f"ComfyUI finished without producing a {what}")
+            else:
+                unknown_polls += 1
+                if unknown_polls % LOST_PROMPT_CHECK_EVERY == 0:
+                    known = await self._prompt_in_queue(prompt_id)
+                    if known:
+                        misses = 0
+                    elif known is False:
+                        misses += 1
+                        if misses >= LOST_PROMPT_MISSES:
+                            raise ComfyUIVideoError(
+                                "ComfyUI no longer has this job (it may have restarted)"
+                            )
+            await self.sleep(poll_interval)
+        raise ComfyUIVideoTimeout(f"The {what} did not finish within {timeout} seconds")
+
+    async def download_output(
+        self, output: dict, family: str, default_type: str, what: str = "video"
+    ) -> tuple[bytes, str, str]:
+        """Fetch a finished output: (bytes, filename, content type)."""
+        query = urlencode(
+            {
+                "filename": output["filename"],
+                "subfolder": output.get("subfolder", ""),
+                "type": output.get("type", "output"),
+            }
+        )
+        for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+            try:
+                response = await self._request("GET", f"/view?{query}")
+                break
+            except ComfyUIUnavailableError:
+                # The render is done and only this request can bring it home, so
+                # one dropped connection is not worth losing it over.
+                if attempt == DOWNLOAD_ATTEMPTS:
+                    raise
+                await self.sleep(self.poll_interval)
+        _raise_for_comfyui(response, f"ComfyUI could not return the finished {what}")
+        content_type = output_content_type(
+            response, output["filename"], family, default_type
+        )
+        return response.content, output["filename"], content_type
+
+    async def free_memory(self) -> None:
+        """Ask ComfyUI to unload every model and drop its cached outputs."""
+        response = await self._request(
+            "POST", "/free", json={"unload_models": True, "free_memory": True}
+        )
+        _raise_for_comfyui(response, "ComfyUI could not free its memory")
+
     async def generate(
         self,
         prompt: str,
@@ -802,37 +953,15 @@ class ComfyUIVideoClient:
                 detail_lora=detail_lora,
             )
         prompt_id = await self.queue_prompt(workflow)
-
-        deadline = time.monotonic() + self.timeout
-        output = None
-        while time.monotonic() < deadline:
-            response = await self._request("GET", f"/history/{prompt_id}")
-            _raise_for_comfyui(response, "ComfyUI could not report on the render")
-            entry = response.json().get(prompt_id)
-            if entry:
-                error = _execution_error(entry)
-                if error:
-                    raise ComfyUIVideoError(error)
-                output = find_video_output(entry)
-                if output:
-                    break
-            await self.sleep(self.poll_interval)
-
-        if not output:
-            raise ComfyUIVideoError(
-                f"MiniMax H3 generation did not finish within {self.timeout} seconds"
+        try:
+            output = await self.wait_for_output(
+                prompt_id, find_video_output, self.timeout, self.poll_interval
             )
-
-        query = urlencode(
-            {
-                "filename": output["filename"],
-                "subfolder": output.get("subfolder", ""),
-                "type": output.get("type", "output"),
-            }
-        )
-        response = await self._request("GET", f"/view?{query}")
-        _raise_for_comfyui(response, "ComfyUI could not return the finished video")
-        content_type = output_content_type(
-            response, output["filename"], "video", "video/mp4"
-        )
-        return response.content, output["filename"], content_type
+        except ComfyUIVideoTimeout as exc:
+            # Named so the finished file can still be found in ComfyUI's output
+            # folder: nothing here collects it once the wait is over.
+            raise ComfyUIVideoTimeout(
+                f"MiniMax H3 generation did not finish within {self.timeout} seconds"
+                f" (ComfyUI prompt {prompt_id})"
+            ) from exc
+        return await self.download_output(output, "video", "video/mp4")

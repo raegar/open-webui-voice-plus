@@ -17,18 +17,10 @@ res_multistep / simple, AuraFlow shift 3, text encoder type lumina2. Measured
 
 import logging
 import re
-import time
 from pathlib import PurePosixPath
 from typing import Optional
-from urllib.parse import urlencode
 
-from open_webui.utils.videos.comfyui import (
-    ComfyUIVideoClient,
-    ComfyUIVideoError,
-    _execution_error,
-    _raise_for_comfyui,
-    output_content_type,
-)
+from open_webui.utils.videos.comfyui import ComfyUIVideoClient, ComfyUIVideoTimeout
 
 log = logging.getLogger(__name__)
 
@@ -167,10 +159,7 @@ def find_image_output(history_entry: dict) -> Optional[dict]:
 async def free_comfyui_memory(client: ComfyUIVideoClient) -> None:
     """Unload every model and drop cached outputs. Best effort: never raises."""
     try:
-        response = await client._request(
-            "POST", "/free", json={"unload_models": True, "free_memory": True}
-        )
-        _raise_for_comfyui(response, "ComfyUI could not free its memory")
+        await client.free_memory()
     except Exception:
         log.warning("Could not free ComfyUI memory around a portrait", exc_info=True)
 
@@ -183,38 +172,14 @@ async def generate_portrait(
     await free_comfyui_memory(client)
     try:
         prompt_id = await client.queue_prompt(workflow)
-
-        deadline = time.monotonic() + PORTRAIT_TIMEOUT
-        output = None
-        while time.monotonic() < deadline:
-            response = await client._request("GET", f"/history/{prompt_id}")
-            _raise_for_comfyui(response, "ComfyUI could not report on the portrait")
-            entry = response.json().get(prompt_id)
-            if entry:
-                error = _execution_error(entry)
-                if error:
-                    raise ComfyUIVideoError(error)
-                output = find_image_output(entry)
-                if output:
-                    break
-            await client.sleep(1.0)
-        if not output:
-            raise ComfyUIVideoError(
-                f"The portrait did not finish within {PORTRAIT_TIMEOUT} seconds"
+        try:
+            output = await client.wait_for_output(
+                prompt_id, find_image_output, PORTRAIT_TIMEOUT, 1.0, what="portrait"
             )
-
-        query = urlencode(
-            {
-                "filename": output["filename"],
-                "subfolder": output.get("subfolder", ""),
-                "type": output.get("type", "output"),
-            }
-        )
-        response = await client._request("GET", f"/view?{query}")
-        _raise_for_comfyui(response, "ComfyUI could not return the portrait")
-        content_type = output_content_type(
-            response, output["filename"], "image", "image/png"
-        )
-        return response.content, output["filename"], content_type
+        except ComfyUIVideoTimeout as exc:
+            raise ComfyUIVideoTimeout(
+                f"The portrait did not finish within {PORTRAIT_TIMEOUT} seconds"
+            ) from exc
+        return await client.download_output(output, "image", "image/png", what="portrait")
     finally:
         await free_comfyui_memory(client)

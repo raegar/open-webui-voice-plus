@@ -360,3 +360,301 @@ def test_a_downloaded_portrait_is_always_stored_as_a_picture(filename, declared_
     client, _ = make_client(finished(filename, declared_type))
     result = asyncio.run(generate_portrait(client, "a portrait", 1))
     assert result == (b"bytes", filename, stored_type)
+
+
+# --- waiting for a render ---------------------------------------------------
+
+VIDEO_DONE = {
+    "outputs": {"92": {"images": [{"filename": "clip.mp4", "subfolder": "video", "type": "output"}]}},
+    "status": {"completed": True, "status_str": "success"},
+}
+PORTRAIT_DONE = {
+    "outputs": {"9": {"images": [{"filename": "portrait.png", "subfolder": ""}]}},
+    "status": {"completed": True, "status_str": "success"},
+}
+
+
+class Comfy:
+    """A scripted ComfyUI. `history` is a list of answers to successive progress
+    checks, the last one repeating: a history entry, None for "no record of this
+    prompt", or an exception to raise. `queue` works the same for /queue, with
+    "pending", "running", None for an empty queue, or an exception."""
+
+    def __init__(self, history, queue=(None,), view=None):
+        self.history = list(history)
+        self.queue = list(queue)
+        self.view = list(view or [FakeResponse(content=b"bytes", content_type="video/mp4")])
+        self.counts = {"history": 0, "queue": 0, "view": 0, "free": 0}
+        self.posted = []
+
+    def _next(self, name, script):
+        index = min(self.counts[name], len(script) - 1)
+        self.counts[name] += 1
+        answer = script[index]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def __call__(self, method, url, kwargs):
+        if method == "POST":
+            self.posted.append((url.split("8188", 1)[1], kwargs.get("json")))
+        if url.endswith("/free"):
+            self.counts["free"] += 1
+            return FakeResponse({})
+        if url.endswith("/prompt"):
+            return FakeResponse({"prompt_id": "p"})
+        if "/history/" in url:
+            answer = self._next("history", self.history)
+            if isinstance(answer, FakeResponse):
+                return answer
+            return FakeResponse({"p": answer} if answer is not None else {})
+        if url.endswith("/queue") and method == "GET":
+            answer = self._next("queue", self.queue)
+            if isinstance(answer, FakeResponse):
+                return answer
+            item = [0, "p", {}, {}, []]
+            other = [1, "someone-elses-prompt", {}, {}, []]
+            return FakeResponse(
+                {
+                    "queue_running": [item] if answer == "running" else [other],
+                    "queue_pending": [item] if answer == "pending" else [],
+                }
+            )
+        if "/view?" in url:
+            return self._next("view", self.view)
+        raise AssertionError(f"{method} {url}")
+
+
+def render(comfy, **kwargs):
+    client, _ = make_client(comfy, **kwargs)
+    return generate(client)
+
+
+def failure(comfy, **kwargs):
+    with pytest.raises(ComfyUIVideoError) as raised:
+        render(comfy, **kwargs)
+    return str(raised.value)
+
+
+def test_a_render_stopped_in_comfyui_fails_at_once():
+    """Cancelling in ComfyUI's own window leaves an entry with no error message and
+    no output. That used to be waited on until the timeout, with the queue held."""
+    interrupted = {
+        "outputs": {},
+        "status": {
+            "status_str": "error",
+            "completed": False,
+            "messages": [
+                ["execution_start", {"prompt_id": "p"}],
+                ["execution_interrupted", {"prompt_id": "p", "node_type": "SamplerCustomAdvanced"}],
+            ],
+        },
+    }
+    comfy = Comfy([interrupted])
+    assert failure(comfy) == "The render was interrupted in ComfyUI"
+    assert comfy.counts["history"] == 1
+
+
+def test_a_node_error_is_reported_ahead_of_an_interruption():
+    entry = {
+        "status": {
+            "status_str": "error",
+            "messages": [
+                ["execution_interrupted", {}],
+                ["execution_error", {"exception_message": "  out of\nmemory  "}],
+            ],
+        }
+    }
+    assert failure(Comfy([entry])) == "out of memory"
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"status_str": "error", "completed": False, "messages": []},
+        {"status_str": "error", "completed": False},
+        {"status_str": "error", "completed": True, "messages": None},
+    ],
+)
+def test_an_unexplained_error_status_fails_at_once(status):
+    comfy = Comfy([{"outputs": {}, "status": status}])
+    assert failure(comfy) == "ComfyUI execution finished with status error"
+    assert comfy.counts["history"] == 1
+
+
+def test_a_successful_run_that_saved_nothing_fails_at_once():
+    comfy = Comfy([{"outputs": {}, "status": {"status_str": "success", "completed": True}}])
+    assert failure(comfy) == "ComfyUI finished without producing a video"
+    assert comfy.counts["history"] == 1
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"outputs": {}, "status": {}},
+        {"outputs": {}, "status": None},
+        {"outputs": {}},
+        {"outputs": {"92": {"images": []}}, "status": {"messages": [["execution_start", {}]]}},
+    ],
+)
+def test_an_entry_that_says_nothing_yet_keeps_waiting(entry):
+    comfy = Comfy([entry, entry, VIDEO_DONE])
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+    assert comfy.counts["history"] == 3
+
+
+@pytest.mark.parametrize(
+    "hiccup",
+    [
+        requests.ReadTimeout("read timed out"),
+        requests.ConnectionError("connection reset"),
+        FakeResponse(None, status_code=502, text="Bad Gateway"),
+        FakeResponse(None, text="<html>not json</html>"),
+        FakeResponse(["not", "an", "object"]),
+    ],
+)
+def test_one_failed_progress_check_does_not_abandon_the_render(hiccup):
+    comfy = Comfy([None, hiccup, None, VIDEO_DONE])
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+    assert comfy.counts["history"] == 4
+
+
+def test_four_failed_checks_in_a_row_are_survived_and_five_are_not():
+    down = requests.ReadTimeout("read timed out")
+    comfy = Comfy([down, down, down, down, VIDEO_DONE])
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+
+    comfy = Comfy([None, down, down, down, down, down, VIDEO_DONE])
+    assert failure(comfy) == "ComfyUI stopped answering while the video was rendering"
+    assert comfy.counts["history"] == 6
+    assert comfy.counts["view"] == 0
+
+
+def test_failed_checks_only_count_when_they_come_in_a_row():
+    down = requests.ConnectionError("refused")
+    comfy = Comfy([down, down, down, None, down, down, down, None, down, down, VIDEO_DONE])
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+
+
+def test_a_prompt_comfyui_has_no_record_of_is_given_up_as_lost():
+    """After a restart ComfyUI knows neither the prompt's history nor its place in
+    the queue. Three looks at the queue, five checks apart, settle it."""
+    comfy = Comfy([None], queue=[None])
+    assert failure(comfy) == "ComfyUI no longer has this job (it may have restarted)"
+    assert comfy.counts == {"history": 15, "queue": 3, "view": 0, "free": 0}
+
+
+@pytest.mark.parametrize("place", ["pending", "running"])
+def test_a_prompt_still_in_comfyuis_queue_is_waited_for(place):
+    comfy = Comfy([None] * 40 + [VIDEO_DONE], queue=[place])
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+    assert comfy.counts["queue"] == 8
+
+
+def test_the_queue_not_answering_never_counts_as_the_prompt_being_gone():
+    broken = [
+        requests.ConnectionError("refused"),
+        FakeResponse(None, status_code=500),
+        FakeResponse(None, text="not json"),
+        FakeResponse(["not", "an", "object"]),
+    ]
+    comfy = Comfy([None] * 40 + [VIDEO_DONE], queue=broken)
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+    assert comfy.counts["queue"] == 8
+
+
+def test_finding_the_prompt_again_starts_the_count_over():
+    comfy = Comfy(
+        [None] * 30 + [VIDEO_DONE], queue=[None, None, "pending", None, None, "running"]
+    )
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+
+    comfy = Comfy([None], queue=[None, None, "pending", None, None, None])
+    assert failure(comfy) == "ComfyUI no longer has this job (it may have restarted)"
+    assert comfy.counts["queue"] == 6
+
+
+def test_a_timeout_names_the_prompt_so_the_file_can_be_found():
+    comfy = Comfy([None], queue=["running"])
+    message = failure(comfy, timeout=0.05)
+    assert message == (
+        "MiniMax H3 generation did not finish within 0.05 seconds (ComfyUI prompt p)"
+    )
+
+
+def test_the_wait_pauses_for_the_poll_interval_between_checks():
+    pauses = []
+
+    async def record(seconds):
+        pauses.append(seconds)
+
+    session = ScriptedSession(Comfy([None, None, VIDEO_DONE]))
+    client = ComfyUIVideoClient(
+        "http://comfyui:8188", session=session, poll_interval=2.0, sleep=record
+    )
+    asyncio.run(client.generate("prompt", "16:9", 0.2, 3, 7))
+    assert pauses == [2.0, 2.0]
+
+
+def test_a_dropped_download_is_tried_again_because_nothing_else_would_collect_it():
+    clip = FakeResponse(content=b"bytes", content_type="video/mp4")
+    dropped = requests.ConnectionError("connection reset")
+    comfy = Comfy([VIDEO_DONE], view=[dropped, dropped, clip])
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+    assert comfy.counts["view"] == 3
+
+    comfy = Comfy([VIDEO_DONE], view=[dropped, dropped, dropped, clip])
+    with pytest.raises(ComfyUIUnavailableError):
+        render(comfy)
+    assert comfy.counts["view"] == 3
+
+
+def test_a_download_comfyui_refuses_is_not_retried():
+    comfy = Comfy([VIDEO_DONE], view=[FakeResponse(None, status_code=404)])
+    assert failure(comfy) == "ComfyUI could not return the finished video (HTTP 404)"
+    assert comfy.counts["view"] == 1
+
+
+def portrait(comfy):
+    client, _ = make_client(comfy)
+    return asyncio.run(generate_portrait(client, "a portrait", 1))
+
+
+def test_a_portrait_goes_through_the_same_wait_and_frees_memory_both_sides():
+    comfy = Comfy(
+        [None, PORTRAIT_DONE], view=[FakeResponse(content=b"png", content_type="image/png")]
+    )
+    assert portrait(comfy) == (b"png", "portrait.png", "image/png")
+    assert comfy.counts["free"] == 2
+    assert [path for path, _ in comfy.posted] == ["/free", "/prompt", "/free"]
+    assert comfy.posted[0][1] == {"unload_models": True, "free_memory": True}
+
+
+def test_an_interrupted_portrait_fails_at_once_and_still_frees_memory():
+    interrupted = {
+        "outputs": {},
+        "status": {"status_str": "error", "messages": [["execution_interrupted", {}]]},
+    }
+    comfy = Comfy([interrupted])
+    with pytest.raises(ComfyUIVideoError, match="interrupted in ComfyUI"):
+        portrait(comfy)
+    assert (comfy.counts["history"], comfy.counts["free"]) == (1, 2)
+
+
+def test_a_portrait_that_saved_nothing_or_was_lost_says_portrait():
+    nothing = {"outputs": {}, "status": {"status_str": "success"}}
+    with pytest.raises(ComfyUIVideoError, match="^ComfyUI finished without producing a portrait$"):
+        portrait(Comfy([nothing]))
+    down = requests.ConnectionError("refused")
+    with pytest.raises(
+        ComfyUIVideoError, match="^ComfyUI stopped answering while the portrait was rendering$"
+    ):
+        portrait(Comfy([down]))
+
+
+def test_a_portrait_timeout_keeps_its_wording(monkeypatch):
+    from open_webui.utils.videos import portrait as portrait_module
+
+    monkeypatch.setattr(portrait_module, "PORTRAIT_TIMEOUT", 0)
+    with pytest.raises(ComfyUIVideoError, match="^The portrait did not finish within 0 seconds$"):
+        portrait(Comfy([None]))
