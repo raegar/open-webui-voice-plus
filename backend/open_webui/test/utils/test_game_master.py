@@ -666,3 +666,80 @@ def test_state_as_of_keeps_the_introduce_fallback_and_can_be_forced():
     assert planned["npcs"][0]["status"] == "planned"
     assert state_as_of(None, "note", STAMPED, "u3", "a1", 0) is None
     assert state_as_of({}, "note", STAMPED, "u3", "a1", 0) == {}
+
+
+# --- The "Introduce: name" fallback reads whole names and respects a hold-back ----
+
+import pytest  # noqa: E402
+
+from open_webui.utils.game_master import promote_introduced  # noqa: E402
+
+
+def introduced(name, note):
+    state = {"npcs": [{"id": "n1", "name": name, "status": "planned"}]}
+    return promote_introduced(state, note)["npcs"][0]["status"]
+
+
+@pytest.mark.parametrize(
+    "name, note",
+    [
+        # The name is only part of another word.
+        ("Sam", "Introduce the same doubt again."),
+        ("Alex", "Introduce the Alexandrian cipher."),
+        ("Sam", "Introduce a balsam scent to the room."),
+        # The note says not to, or not yet.
+        ("Marek", "Do not introduce Marek yet; hold him back until the bank."),
+        ("Marek", "Don't introduce Marek."),
+        ("Marek", "Don\u2019t introduce Marek."),
+        ("Marek", "Never introduce Marek."),
+        ("Marek", "Sam must not yet introduce Marek."),
+        ("Marek", "Hold off introducing Marek until the vault opens."),
+        ("Marek", "Hold off on introducing Marek."),
+        ("Marek", "Avoid introducing Marek this scene."),
+        ("Marek", "Sam stalls rather than introduce Marek."),
+        ("Marek", "Sam stalls instead of introducing Marek."),
+        ("Marek", "End the scene without introducing Marek."),
+        # Named in a different sentence, or before the word.
+        ("Marek", "Introduce tension. Marek is mentioned later."),
+        ("Marek", "Marek was introduced last turn."),
+    ],
+)
+def test_a_note_that_does_not_ask_for_the_introduction_leaves_the_npc_planned(name, note):
+    assert introduced(name, note) == "planned"
+
+
+@pytest.mark.parametrize(
+    "name, note",
+    [
+        ("Marek", "Introduce: Marek (n1)."),
+        ("Marek", "INTRODUCE MAREK."),
+        ("Marek", "Sam: stall him.\nWorld: Introduce: Marek (n1). He bleeds in through the door."),
+        ("the stranger", "Now introduce the stranger, at the door."),
+        ("Dr. Marek", "Introduce: Dr. Marek, at the door."),
+        ("Marek", "Reintroduce Marek at the door."),
+        # A hold-back in another sentence or clause is about something else.
+        ("Marek", "Do not stall. Introduce Marek now."),
+        ("Marek", "Do not let the scene go slack: introduce Marek."),
+        ("Marek", "Don't wait, introduce Marek now."),
+        ("Marek", "Without delay, introduce Marek."),
+        ("Marek", "If Alex does not leave, introduce Marek."),
+        ("Marek", "Never introduce Marek before the bank; introduce Marek once they arrive."),
+    ],
+)
+def test_a_note_that_asks_for_the_introduction_makes_the_npc_entering(name, note):
+    assert introduced(name, note) == "entering"
+
+
+def test_the_introduce_fallback_only_ever_moves_a_planned_npc():
+    state = {
+        "npcs": [
+            {"id": "n1", "name": "Marek", "status": "off_stage"},
+            {"id": "n2", "name": "Sam", "status": "gone"},
+            {"id": "n3", "name": "", "status": "planned"},
+            "not an npc",
+        ]
+    }
+    promote_introduced(state, "Introduce: Marek and Sam.")
+    assert [n["status"] for n in state["npcs"][:3]] == ["off_stage", "gone", "planned"]
+    assert promote_introduced({}, "Introduce: Marek.") == {}
+    assert promote_introduced({"npcs": []}, None) == {"npcs": []}

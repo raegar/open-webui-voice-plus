@@ -871,6 +871,32 @@ def settle_entrances(state: Optional[dict]) -> Optional[dict]:
     return settled
 
 
+# A note that says not to bring someone in yet must not bring them in. The hold-back
+# has to sit just before "introduce", in the same clause: "Do not stall. Introduce
+# Marek" and "Without delay, introduce Marek" are real instructions.
+_HOLD_BACK = re.compile(
+    r"(?:(?:\bnot|\bnever|n['\u2019]t)\b[^.!?\n:;,\u2014\u2013]{0,30}"
+    r"|\b(?:avoid|refrain|postpone|delay|hold off|holding off|rather than|instead of)"
+    r"(?:\s+\w+){0,2}\s+"
+    r"|\bwithout\s+)$"
+)
+
+
+def _note_introduces(lowered: str, name: str) -> bool:
+    """Whether a lowercased note tells the actor to introduce this whole name.
+
+    "Introduce: Marek (n1)", "introduce the stranger now": the name follows the
+    word closely, within the same sentence. The name must stand as its own word
+    ("Sam" is not in "the same doubt"), and a negated or deferred instruction ("do
+    not introduce Marek yet") does not count.
+    """
+    pattern = r"introduc\w*\b[^.\n]{0,40}?(?<!\w)" + re.escape(name) + r"(?!\w)"
+    for match in re.finditer(pattern, lowered):
+        if not _HOLD_BACK.search(lowered[: match.start()]):
+            return True
+    return False
+
+
 def promote_introduced(state: dict, note: str) -> dict:
     """A planned NPC the note says to introduce is entering.
 
@@ -884,9 +910,7 @@ def promote_introduced(state: dict, note: str) -> dict:
         if not isinstance(npc, dict) or npc.get("status") != "planned":
             continue
         name = _text(npc.get("name")).lower()
-        # "Introduce: Marek (n1)", "introduce the stranger now": the name follows
-        # the word closely, within the same sentence.
-        if name and re.search(r"introduc\w*[^.\n]{0,40}?" + re.escape(name), lowered):
+        if name and _note_introduces(lowered, name):
             npc["status"] = "entering"
     return state
 
