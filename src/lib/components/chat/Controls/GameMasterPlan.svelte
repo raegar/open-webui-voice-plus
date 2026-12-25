@@ -8,6 +8,7 @@
 	import { getGameMaster, planGameMasterArc, type GameMasterStatus } from '$lib/apis/gamemaster';
 	import { gameMasterPlanOpen, gameMasterVersion } from '$lib/stores';
 	import { apiErrorText } from '$lib/utils/apiError';
+	import { planView } from '$lib/utils/gameMaster';
 	import Spoiler from './GameMasterSpoiler.svelte';
 
 	const i18n = getContext('i18n');
@@ -21,6 +22,13 @@
 		ahead: '·',
 		dropped: '✕'
 	};
+	// What drives a character, in the order it is listed.
+	const DRIVES = [
+		['Wants', 'want'],
+		['Needs', 'need'],
+		['Fears', 'fear'],
+		["Won't", 'line']
+	] as const;
 
 	let status: GameMasterStatus | null = null;
 	let loading = false;
@@ -51,12 +59,15 @@
 		if (show) void load();
 	}
 
-	$: plan = status?.current?.state ?? null;
+	// The plan is whatever the GM model wrote, and one stored before the server grew
+	// strict can hold a string where a list is meant. planView reads it into the shape
+	// drawn below, so an odd plan shows less instead of breaking the panel.
+	$: plan = planView(status?.current?.state);
 	$: arc = plan?.arc ?? null;
-	$: characters = Object.entries((plan?.characters ?? {}) as Record<string, any>);
-	$: npcs = ((plan?.npcs ?? []) as any[]).filter((npc) => npc?.name);
-	$: requests = (plan?.player_requests ?? []) as any[];
-	$: directives = (plan?.player_directives ?? []) as string[];
+	$: characters = plan?.characters ?? [];
+	$: npcs = plan?.npcs ?? [];
+	$: requests = plan?.player_requests ?? [];
+	$: directives = plan?.player_directives ?? [];
 
 	const load = async () => {
 		if (!chatId || chatId.startsWith('local:')) return;
@@ -176,7 +187,7 @@
 							<div class="font-medium"><Spoiler>{arc.destination}</Spoiler></div>
 							{#if arc.milestones?.length}
 								<ol class="mt-2 flex flex-col gap-1">
-									{#each arc.milestones as milestone (milestone.id)}
+									{#each arc.milestones as milestone (milestone.key)}
 										<li
 											class="flex gap-2 {milestone.status === 'dropped'
 												? 'line-through opacity-60'
@@ -201,7 +212,7 @@
 							{/if}
 							{#if arc.twists?.length}
 								<div class="mt-2 flex flex-col gap-1">
-									{#each arc.twists as twist (twist.id)}
+									{#each arc.twists as twist (twist.key)}
 										<div class="text-gray-600 dark:text-gray-300">
 											<span class="text-xs text-gray-500"
 												>{$i18n.t('Twist')} ({label(twist.status)}):</span
@@ -225,7 +236,7 @@
 								{$i18n.t('Threads')}
 							</div>
 							<div class="flex flex-col gap-1.5">
-								{#each plan.threads as thread (thread.id)}
+								{#each plan.threads as thread (thread.key)}
 									<div>
 										<Spoiler spoiler={!!thread.gm_only}>
 											<span class="font-medium">{thread.title}</span>
@@ -248,22 +259,20 @@
 								{$i18n.t('Pressure')}
 							</div>
 							<div class="flex flex-col gap-1.5">
-								{#each plan.clocks as clock (clock.id)}
+								{#each plan.clocks as clock (clock.key)}
 									<div>
 										<div class="flex items-center gap-2">
 											<span>{clock.label}</span>
 											<span class="flex gap-0.5">
-												{#each Array(clock.size ?? 6) as _, i}
+												{#each Array(clock.size) as _, i}
 													<span
-														class="inline-block size-2.5 rounded-sm {i < (clock.filled ?? 0)
+														class="inline-block size-2.5 rounded-sm {i < clock.filled
 															? 'bg-red-500'
 															: 'bg-gray-200 dark:bg-gray-700'}"
 													></span>
 												{/each}
 											</span>
-											<span class="text-xs text-gray-500"
-												>{clock.filled ?? 0}/{clock.size ?? 6}</span
-											>
+											<span class="text-xs text-gray-500">{clock.filled}/{clock.size}</span>
 										</div>
 										{#if clock.on_full}
 											<div class="text-xs text-gray-500">
@@ -282,21 +291,21 @@
 								{$i18n.t('What drives them')}
 							</div>
 							<div class="flex flex-col gap-2">
-								{#each characters as [name, character] (name)}
+								{#each characters as character (character.name)}
 									<div>
-										<div class="font-medium">{name}</div>
-										{#each [['Wants', 'want'], ['Needs', 'need'], ['Fears', 'fear'], ["Won't", 'line']] as [title, key]}
-											{#if character?.[key]}
+										<div class="font-medium">{character.name}</div>
+										{#each DRIVES as [title, key]}
+											{#if character[key]}
 												<div>
 													<span class="text-gray-500">{$i18n.t(title)}:</span>
 													{character[key]}
 												</div>
 											{/if}
 										{/each}
-										{#each Object.entries(character?.stance ?? {}) as [issue, stance]}
+										{#each character.stance as stance}
 											<div>
-												<span class="text-gray-500">{$i18n.t('On')} {issue}:</span>
-												{stance?.position ?? ''}{#if stance?.price}<span class="text-gray-500">
+												<span class="text-gray-500">{$i18n.t('On')} {stance.issue}:</span>
+												{stance.position}{#if stance.price}<span class="text-gray-500">
 														({$i18n.t('moves only if')} {stance.price})</span
 													>{/if}
 											</div>
@@ -313,7 +322,7 @@
 								{$i18n.t('NPCs')}
 							</div>
 							<div class="flex flex-col gap-1">
-								{#each npcs as npc (npc.id)}
+								{#each npcs as npc (npc.key)}
 									<div>
 										<Spoiler spoiler={npc.status === 'planned'}>
 											<span class="font-medium">{npc.name}</span>
@@ -341,12 +350,12 @@
 								{$i18n.t('Secrets')}
 							</div>
 							<div class="flex flex-col gap-1">
-								{#each plan.secrets as secret (secret.id)}
+								{#each plan.secrets as secret (secret.key)}
 									<div>
 										<Spoiler>{secret.text}</Spoiler>
 										<span class="text-xs text-gray-500">
 											· {$i18n.t('known by')}
-											{(secret.known_by ?? []).join(', ') || $i18n.t('nobody yet')}</span
+											{secret.known_by.join(', ') || $i18n.t('nobody yet')}</span
 										>
 									</div>
 								{/each}
@@ -359,7 +368,7 @@
 							<div class="text-xs uppercase tracking-wide text-gray-500 mb-1">
 								{$i18n.t('From you')}
 							</div>
-							{#each requests as item (item.id)}
+							{#each requests as item (item.key)}
 								<div>
 									{item.text} <span class="text-xs text-gray-500">· {label(item.status)}</span>
 									{#if item.plan}<div class="text-gray-500">{item.plan}</div>{/if}
