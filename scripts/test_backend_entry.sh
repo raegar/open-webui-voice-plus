@@ -21,6 +21,20 @@ grep -E '^COPY (--from=builder /build/)?backend/open_webui/' /src/Dockerfile |
 		cp -r "$SRC/$rel" "$dest"
 	done
 
+# Modules the checkout adds that the image does not have: a new fork file whose
+# Dockerfile COPY line has not been written yet. Files the image already has are
+# never replaced this way, so upstream code stays the image's own.
+for dir in utils models routers; do
+	find "$SRC/open_webui/$dir" -name '*.py' -not -path '*/__pycache__/*' | while read -r file; do
+		rel="${file#"$SRC"/}"
+		if [ ! -e "$APP/$rel" ]; then
+			mkdir -p "$(dirname "$APP/$rel")"
+			cp "$file" "$APP/$rel"
+			echo "test_backend: note: $rel is not in the image; the Dockerfile must COPY it" >&2
+		fi
+	done
+done
+
 # The Dockerfile appends this stub when the checkout's tools.py lacks it.
 if ! grep -q 'def has_tool_server_access' "$APP/open_webui/utils/tools.py"; then
 	printf '\n\ndef has_tool_server_access(user, server_connection: dict) -> bool:\n    return True\n' \
