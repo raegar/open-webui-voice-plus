@@ -1533,6 +1533,42 @@ def add_file_context(messages: list, chat_id: str, user) -> list:
     return messages
 
 
+def deferred_media_enabled(metadata: dict, kind: str) -> bool:
+    """Whether an image or video ("image" / "video") will be generated after the reply.
+
+    The "Requesting ..." status is only announced when this is true, because
+    nothing else would ever mark that status as finished.
+    """
+    chat_id = metadata.get("chat_id") or ""
+    return bool(
+        (metadata.get("features") or {}).get(f"{kind}_generation")
+        and isinstance(chat_id, str)
+        and chat_id
+        and not chat_id.startswith("local:")
+        and (metadata.get("params") or {}).get("function_calling") != "native"
+    )
+
+
+def image_failure_status(e: Exception, limit: int = 300) -> str:
+    """Status line for a failed image generation, with the backend's reason if any."""
+    detail = getattr(e, "detail", None)
+    if isinstance(detail, dict):
+        reason = str(detail.get("message", detail))
+    elif detail:
+        reason = str(detail)
+    else:
+        reason = str(e)
+    reason = " ".join(reason.split())
+    # ERROR_MESSAGES.DEFAULT wraps a message as "[ERROR: ...]".
+    if reason.startswith("[ERROR: ") and reason.endswith("]"):
+        reason = reason[len("[ERROR: ") : -1].strip()
+    if not reason:
+        return "An error occurred while generating an image"
+    if len(reason) > limit:
+        reason = reason[: limit - 1].rstrip() + "\u2026"
+    return f"Image generation failed: {reason}"
+
+
 async def chat_image_generation_handler(
     request: Request, form_data: dict, extra_params: dict, user
 ):
@@ -1547,6 +1583,18 @@ async def chat_image_generation_handler(
         message_list = form_data.get("messages", [])
     else:
         chat = Chats.get_chat_by_id_and_user_id(chat_id, user.id)
+        if not chat:
+            await __event_emitter__(
+                {
+                    "type": "status",
+                    "data": {
+                        "description": "Image generation failed: chat not found",
+                        "done": True,
+                        "error": True,
+                    },
+                }
+            )
+            return form_data
         await __event_emitter__(
             {
                 "type": "status",
@@ -1615,7 +1663,8 @@ async def chat_image_generation_handler(
 
             system_message_content = "<context>The requested image has been edited and created and is now being shown to the user. Let them know that it has been generated.</context>"
         except Exception as e:
-            log.debug(e)
+            # The reason is the image backend's own message, not chat text.
+            log.warning("Image generation failed: %s", getattr(e, "detail", None) or e)
 
             error_message = ""
             if isinstance(e, HTTPException):
@@ -1628,8 +1677,9 @@ async def chat_image_generation_handler(
                 {
                     "type": "status",
                     "data": {
-                        "description": f"An error occurred while generating an image",
+                        "description": image_failure_status(e),
                         "done": True,
+                        "error": True,
                     },
                 }
             )
@@ -1707,7 +1757,8 @@ async def chat_image_generation_handler(
 
             system_message_content = "<context>The requested image has been created by the system successfully and is now being shown to the user. Let the user know that the image they requested has been generated and is now shown in the chat.</context>"
         except Exception as e:
-            log.debug(e)
+            # The reason is the image backend's own message, not chat text.
+            log.warning("Image generation failed: %s", getattr(e, "detail", None) or e)
 
             error_message = ""
             if isinstance(e, HTTPException):
@@ -1720,8 +1771,9 @@ async def chat_image_generation_handler(
                 {
                     "type": "status",
                     "data": {
-                        "description": f"An error occurred while generating an image",
+                        "description": image_failure_status(e),
                         "done": True,
+                        "error": True,
                     },
                 }
             )
@@ -1749,6 +1801,16 @@ async def chat_video_generation_handler(
 
     chat = Chats.get_chat_by_id_and_user_id(chat_id, user.id)
     if not chat:
+        await event_emitter(
+            {
+                "type": "status",
+                "data": {
+                    "description": "Video generation failed: chat not found",
+                    "done": True,
+                    "error": True,
+                },
+            }
+        )
         return form_data
 
     await event_emitter(
@@ -3136,34 +3198,27 @@ async def background_tasks_handler(ctx):
         # PATCHED: Deferred image generation - runs after assistant response
         # is complete so generate_image_prompt has full context from both
         # the user message and the completed assistant response
-        if (
-            metadata.get("features", {}).get("image_generation")
-            and not metadata.get("chat_id", "").startswith("local:")
-            and metadata.get("params", {}).get("function_calling") != "native"
-        ):
+        if deferred_media_enabled(metadata, "image"):
             try:
                 extra_params = {
                     "__metadata__": metadata,
                     "__event_emitter__": event_emitter,
                 }
-                image_form_data = {**form_data, "messages": messages}
+                # A copy: the handler adds a system note that is not for the video prompt.
+                image_form_data = {**form_data, "messages": list(messages)}
                 await chat_image_generation_handler(
                     request, image_form_data, extra_params, user
                 )
             except Exception:
                 log.exception("Deferred image generation failed")
 
-        if (
-            metadata.get("features", {}).get("video_generation")
-            and not metadata.get("chat_id", "").startswith("local:")
-            and metadata.get("params", {}).get("function_calling") != "native"
-        ):
+        if deferred_media_enabled(metadata, "video"):
             try:
                 extra_params = {
                     "__metadata__": metadata,
                     "__event_emitter__": event_emitter,
                 }
-                video_form_data = {**form_data, "messages": messages}
+                video_form_data = {**form_data, "messages": list(messages)}
                 await chat_video_generation_handler(
                     request, video_form_data, extra_params, user
                 )
@@ -3286,7 +3341,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                             )
 
                     # Emit generation status after completion clears the status display.
-                    if metadata.get("features", {}).get("image_generation"):
+                    if deferred_media_enabled(metadata, "image"):
                         await event_emitter(
                             {
                                 "type": "status",
@@ -3296,7 +3351,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                                 },
                             }
                         )
-                    if metadata.get("features", {}).get("video_generation"):
+                    if deferred_media_enabled(metadata, "video"):
                         await event_emitter(
                             {
                                 "type": "status",
@@ -4817,7 +4872,7 @@ async def streaming_chat_response_handler(response, ctx):
                 )
 
                 # Emit generation status after completion clears the status display.
-                if metadata.get("features", {}).get("image_generation"):
+                if deferred_media_enabled(metadata, "image"):
                     await event_emitter(
                         {
                             "type": "status",
@@ -4827,7 +4882,7 @@ async def streaming_chat_response_handler(response, ctx):
                             },
                         }
                     )
-                if metadata.get("features", {}).get("video_generation"):
+                if deferred_media_enabled(metadata, "video"):
                     await event_emitter(
                         {
                             "type": "status",
