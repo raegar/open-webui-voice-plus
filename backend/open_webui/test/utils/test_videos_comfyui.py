@@ -16,9 +16,8 @@ class FakeResponse:
         self.payload = payload or {}
         self.content = content
         self.headers = {"content-type": content_type}
-
-    def raise_for_status(self):
-        return None
+        self.status_code = 200
+        self.text = ""
 
     def json(self):
         return self.payload

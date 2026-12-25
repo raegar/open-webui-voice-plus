@@ -13,6 +13,10 @@ class ComfyUIVideoError(RuntimeError):
     pass
 
 
+class ComfyUIUnavailableError(ComfyUIVideoError):
+    """ComfyUI did not answer at all: stopped, restarting or hung."""
+
+
 # MiniMaxH3ReferenceToVideo caps standalone ref_audios at 3 (see its Autogrow template).
 MAX_REFERENCE_AUDIOS = 3
 
@@ -567,6 +571,72 @@ def _execution_error(history_entry: dict) -> Optional[str]:
     return None
 
 
+def _one_line(value, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _rejection_detail(response) -> str:
+    """What ComfyUI said was wrong with a request, as one short line.
+
+    A workflow it cannot validate comes back as HTTP 400 with a JSON body that names
+    the node and the value, for example a LoRA file that is not installed. That is
+    the part worth showing; "400 Bad Request" says nothing about which file.
+    """
+    try:
+        body = response.json()
+    except Exception:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    parts = []
+    node_errors = body.get("node_errors")
+    if isinstance(node_errors, dict):
+        for node_id, info in list(node_errors.items())[:3]:
+            if not isinstance(info, dict):
+                continue
+            for item in (info.get("errors") or [])[:2]:
+                if not isinstance(item, dict):
+                    continue
+                reason = ": ".join(
+                    text
+                    for text in (
+                        _one_line(item.get("message"), 100),
+                        _one_line(item.get("details"), 200),
+                    )
+                    if text
+                )
+                if reason:
+                    parts.append(f"{info.get('class_type') or node_id}: {reason}")
+    error = body.get("error")
+    # With node errors the top-level details only repeat them.
+    if not parts and isinstance(error, dict):
+        parts.append(
+            ": ".join(
+                text
+                for text in (
+                    _one_line(error.get("message") or error.get("type"), 100),
+                    _one_line(error.get("details"), 200),
+                )
+                if text
+            )
+        )
+    elif not parts and isinstance(error, str):
+        parts.append(_one_line(error, 300))
+    return "; ".join(part for part in parts if part)[:400]
+
+
+def _raise_for_comfyui(response, failure: str) -> None:
+    """Raise a readable error for an HTTP error status. `failure` is the sentence
+    start, for example "ComfyUI rejected the workflow"."""
+    status = getattr(response, "status_code", 200)
+    if not isinstance(status, int) or status < 400:
+        return
+    detail = _rejection_detail(response)
+    raise ComfyUIVideoError(
+        f"{failure}: {detail}" if detail else f"{failure} (HTTP {status})"
+    )
+
+
 class ComfyUIVideoClient:
     def __init__(
         self,
@@ -585,14 +655,22 @@ class ComfyUIVideoClient:
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
     async def _request(self, method: str, path: str, **kwargs):
-        return await asyncio.to_thread(
-            self.session.request,
-            method,
-            f"{self.base_url}{path}",
-            headers=self.headers,
-            timeout=30,
-            **kwargs,
-        )
+        kwargs.setdefault("timeout", 30)
+        try:
+            return await asyncio.to_thread(
+                self.session.request,
+                method,
+                f"{self.base_url}{path}",
+                headers=self.headers,
+                **kwargs,
+            )
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            # The raw exception names a socket error and a URL path (from Docker it
+            # reads "[Errno 101] Network is unreachable"), which looks like broken
+            # networking when ComfyUI is simply not running.
+            raise ComfyUIUnavailableError(
+                f"ComfyUI is not answering at {self.base_url}. Check that it is running."
+            ) from exc
 
     async def upload_image(
         self, image_data: bytes, filename: str, content_type: str
@@ -605,11 +683,30 @@ class ComfyUIVideoClient:
             files={"image": (upload_name, image_data, content_type)},
             data={"type": "input", "overwrite": "false"},
         )
-        response.raise_for_status()
+        _raise_for_comfyui(response, f"ComfyUI refused the upload of {safe_name}")
         name = response.json().get("name")
         if not name:
             raise ComfyUIVideoError("ComfyUI did not return an uploaded image name")
         return name
+
+    async def queue_prompt(self, workflow: dict) -> str:
+        """Submit a workflow and return ComfyUI's id for it."""
+        response = await self._request(
+            "POST",
+            "/prompt",
+            json={"prompt": workflow, "client_id": str(uuid4())},
+        )
+        _raise_for_comfyui(response, "ComfyUI rejected the workflow")
+        try:
+            queued = response.json()
+        except ValueError:
+            queued = None
+        prompt_id = queued.get("prompt_id") if isinstance(queued, dict) else None
+        if not prompt_id:
+            raise ComfyUIVideoError(
+                f"ComfyUI rejected the workflow: {_one_line(queued, 300) or 'no prompt id returned'}"
+            )
+        return prompt_id
 
     async def generate(
         self,
@@ -670,22 +767,13 @@ class ComfyUIVideoClient:
                 style_lora=style_lora,
                 detail_lora=detail_lora,
             )
-        response = await self._request(
-            "POST",
-            "/prompt",
-            json={"prompt": workflow, "client_id": str(uuid4())},
-        )
-        response.raise_for_status()
-        queued = response.json()
-        prompt_id = queued.get("prompt_id")
-        if not prompt_id:
-            raise ComfyUIVideoError(f"ComfyUI rejected the workflow: {queued}")
+        prompt_id = await self.queue_prompt(workflow)
 
         deadline = time.monotonic() + self.timeout
         output = None
         while time.monotonic() < deadline:
             response = await self._request("GET", f"/history/{prompt_id}")
-            response.raise_for_status()
+            _raise_for_comfyui(response, "ComfyUI could not report on the render")
             entry = response.json().get(prompt_id)
             if entry:
                 error = _execution_error(entry)
@@ -709,7 +797,7 @@ class ComfyUIVideoClient:
             }
         )
         response = await self._request("GET", f"/view?{query}")
-        response.raise_for_status()
+        _raise_for_comfyui(response, "ComfyUI could not return the finished video")
         content_type = response.headers.get("content-type") or mimetypes.guess_type(
             output["filename"]
         )[0] or "video/mp4"

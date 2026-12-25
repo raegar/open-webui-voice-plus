@@ -22,9 +22,13 @@ import time
 from pathlib import PurePosixPath
 from typing import Optional
 from urllib.parse import urlencode
-from uuid import uuid4
 
-from open_webui.utils.videos.comfyui import ComfyUIVideoClient, ComfyUIVideoError, _execution_error
+from open_webui.utils.videos.comfyui import (
+    ComfyUIVideoClient,
+    ComfyUIVideoError,
+    _execution_error,
+    _raise_for_comfyui,
+)
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +170,7 @@ async def free_comfyui_memory(client: ComfyUIVideoClient) -> None:
         response = await client._request(
             "POST", "/free", json={"unload_models": True, "free_memory": True}
         )
-        response.raise_for_status()
+        _raise_for_comfyui(response, "ComfyUI could not free its memory")
     except Exception:
         log.warning("Could not free ComfyUI memory around a portrait", exc_info=True)
 
@@ -178,19 +182,13 @@ async def generate_portrait(
     workflow = build_portrait_workflow(prompt, seed)
     await free_comfyui_memory(client)
     try:
-        response = await client._request(
-            "POST", "/prompt", json={"prompt": workflow, "client_id": str(uuid4())}
-        )
-        response.raise_for_status()
-        prompt_id = response.json().get("prompt_id")
-        if not prompt_id:
-            raise ComfyUIVideoError(f"ComfyUI rejected the portrait workflow: {response.text[:300]}")
+        prompt_id = await client.queue_prompt(workflow)
 
         deadline = time.monotonic() + PORTRAIT_TIMEOUT
         output = None
         while time.monotonic() < deadline:
             response = await client._request("GET", f"/history/{prompt_id}")
-            response.raise_for_status()
+            _raise_for_comfyui(response, "ComfyUI could not report on the portrait")
             entry = response.json().get(prompt_id)
             if entry:
                 error = _execution_error(entry)
@@ -213,7 +211,7 @@ async def generate_portrait(
             }
         )
         response = await client._request("GET", f"/view?{query}")
-        response.raise_for_status()
+        _raise_for_comfyui(response, "ComfyUI could not return the portrait")
         content_type = (
             response.headers.get("content-type")
             or mimetypes.guess_type(output["filename"])[0]
