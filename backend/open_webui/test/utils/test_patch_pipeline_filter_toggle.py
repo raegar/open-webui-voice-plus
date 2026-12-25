@@ -63,16 +63,9 @@ def script_path() -> Path:
     pytest.fail(f"scripts/{name} is not where the tests can read it")
 
 
-def upstream_source() -> str:
-    """Upstream's routers/pipelines.py, as the image build finds it.
-
-    The image these tests run in holds the file already patched (by whichever
-    version of the script built it), so the patch is taken out again: the appended
-    block is cut off and the two calls are put back as upstream wrote them.
-    """
-    import open_webui.routers.pipelines as installed
-
-    text = Path(installed.__file__).read_bytes().decode("utf-8")
+def unpatched(text: str) -> str:
+    """A patched pipelines.py with the patch taken out again: the appended block cut
+    off and the two calls put back as upstream wrote them."""
     text = text.split(MARK)[0].rstrip("\n") + "\n"
     text = re.sub(
         r"^(\s*sorted_filters = get_sorted_filters\(model_id, models), [^\n]*\)$",
@@ -80,9 +73,33 @@ def upstream_source() -> str:
         text,
         flags=re.M,
     )
-    assert text.count(CALL) == 2, "could not recover upstream's pipelines.py from the image"
+    assert text.count(CALL) == 2, "could not recover upstream's pipelines.py"
     assert "_is_toggleable_pipeline" not in text and "filter_ids" not in text
     return text
+
+
+def upstream_source() -> str:
+    """Upstream's routers/pipelines.py, as the image build finds it.
+
+    The image these tests run in holds the file already patched, by whichever
+    version of the script built it.
+    """
+    import open_webui.routers.pipelines as installed
+
+    return unpatched(Path(installed.__file__).read_bytes().decode("utf-8"))
+
+
+def checkout_copy() -> Path:
+    name = "pipelines.py"
+    # scripts/test_backend.sh mounts the checkout's backend here.
+    candidates = [Path("/src/backend/open_webui/routers") / name]
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 2:
+        candidates.append(parents[2] / "routers" / name)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    pytest.fail("the checkout's routers/pipelines.py is not where the tests can read it")
 
 
 def run_script(target: Path):
@@ -347,3 +364,18 @@ def test_a_second_run_is_refused(tmp_path):
 
     assert run_script(target).returncode != 0
     assert target.read_bytes() == once
+
+
+def test_the_checkouts_own_copy_is_what_the_script_writes(tmp_path):
+    """backend/open_webui/routers/pipelines.py in the repository is not installed in
+    the image (upstream's file is patched instead). It is kept as the script's output
+    over the fork's base, so there is one implementation of the toggle, and a
+    backend run straight from the checkout honours the Memory switch the same way."""
+    committed = checkout_copy().read_bytes()
+    assert b"\r" not in committed
+
+    target = tmp_path / "pipelines.py"
+    target.write_bytes(unpatched(committed.decode("utf-8")).encode("utf-8"))
+    assert run_script(target).returncode == 0
+
+    assert target.read_bytes() == committed

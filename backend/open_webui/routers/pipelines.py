@@ -23,7 +23,6 @@ from open_webui.constants import ERROR_MESSAGES
 
 
 from open_webui.routers.openai import get_all_models_responses
-from open_webui.models.models import Models
 
 from open_webui.utils.auth import get_admin_user
 
@@ -37,15 +36,7 @@ log = logging.getLogger(__name__)
 ##################################
 
 
-def _is_toggleable_pipeline(pipeline_id: str) -> bool:
-    """Check DB directly whether this pipeline model has toggle=true in its meta."""
-    model = Models.get_model_by_id(pipeline_id)
-    if model and model.meta:
-        return bool(getattr(model.meta, "toggle", False))
-    return False
-
-
-def get_sorted_filters(model_id, models, filter_ids=None):
+def get_sorted_filters(model_id, models):
     filters = [
         model
         for model in models.values()
@@ -59,11 +50,6 @@ def get_sorted_filters(model_id, models, filter_ids=None):
                 for target_model_id in model["pipeline"]["pipelines"]
             )
         )
-        and (
-            not _is_toggleable_pipeline(model["id"])
-            or filter_ids is None
-            or model["id"] in filter_ids
-        )
     ]
     sorted_filters = sorted(filters, key=lambda x: x["pipeline"]["priority"])
     return sorted_filters
@@ -72,8 +58,7 @@ def get_sorted_filters(model_id, models, filter_ids=None):
 async def process_pipeline_inlet_filter(request, payload, user, models):
     user = {"id": user.id, "email": user.email, "name": user.name, "role": user.role}
     model_id = payload["model"]
-    filter_ids = payload.get("filter_ids")
-    sorted_filters = get_sorted_filters(model_id, models, filter_ids)
+    sorted_filters = get_sorted_filters(model_id, models, payload.get('filter_ids'))
     model = models[model_id]
 
     if "pipeline" in model:
@@ -126,8 +111,7 @@ async def process_pipeline_inlet_filter(request, payload, user, models):
 async def process_pipeline_outlet_filter(request, payload, user, models):
     user = {"id": user.id, "email": user.email, "name": user.name, "role": user.role}
     model_id = payload["model"]
-    filter_ids = payload.get("filter_ids")
-    sorted_filters = get_sorted_filters(model_id, models, filter_ids)
+    sorted_filters = get_sorted_filters(model_id, models, payload.get('filter_ids'))
     model = models[model_id]
 
     if "pipeline" in model:
@@ -554,3 +538,31 @@ async def update_pipeline_valves(
             ),
             detail=detail if detail else "Pipeline not found",
         )
+
+
+
+# --- open-webui-voice-plus: filter toggles for pipeline filters ---------------------
+# Written by scripts/patch_pipeline_filter_toggle.py, which also rewrote the two
+# get_sorted_filters calls above. Change the script, not this file.
+_upstream_get_sorted_filters = get_sorted_filters
+
+
+def _is_toggleable_pipeline(pipeline_id):
+    """Whether this pipeline's model row is marked toggleable (meta.toggle)."""
+    from open_webui.models.models import Models
+
+    model = Models.get_model_by_id(pipeline_id)
+    meta = getattr(model, 'meta', None) if model else None
+    return bool(getattr(meta, 'toggle', False)) if meta else False
+
+
+def get_sorted_filters(model_id, models, filter_ids=None):
+    """Upstream's filters, minus toggleable ones the request has not switched on.
+
+    filter_ids is the request's selection. Anything but a list of ids (None, when
+    the caller sent no selection at all) switches nothing on: a toggleable filter
+    is opt-in, so it never runs by default.
+    """
+    filters = _upstream_get_sorted_filters(model_id, models)
+    selected = filter_ids if isinstance(filter_ids, (list, tuple, set, frozenset)) else ()
+    return [f for f in filters if f['id'] in selected or not _is_toggleable_pipeline(f['id'])]

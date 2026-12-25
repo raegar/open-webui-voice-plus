@@ -33,6 +33,8 @@ source += '''
 
 
 # --- open-webui-voice-plus: filter toggles for pipeline filters ---------------------
+# Written by scripts/patch_pipeline_filter_toggle.py, which also rewrote the two
+# get_sorted_filters calls above. Change the script, not this file.
 _upstream_get_sorted_filters = get_sorted_filters
 
 
