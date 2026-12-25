@@ -1,3 +1,6 @@
+import asyncio
+import re
+
 import pytest
 
 from open_webui.utils.videos.comfyui import (
@@ -468,3 +471,52 @@ def test_detail_lora_alone_takes_the_accelerated_path():
     assert _loras(workflow) == ["SynthP_MinimaxH3_v1.safetensors"]
     assert workflow["905"]["inputs"]["model"] == ["105:6", 0]
     assert workflow["105:9"]["inputs"]["steps"] == 12
+
+
+def _upload(session, data, filename, content_type="image/png"):
+    client = ComfyUIVideoClient("http://comfyui:8188", session=session)
+    return asyncio.run(client.upload_image(data, filename, content_type))
+
+
+def test_uploads_are_named_by_content_so_a_reused_reference_is_stored_once():
+    """ComfyUI keeps the file it has when the name and the bytes both match, so the
+    same picture must arrive under the same name on every render."""
+    session = FakeSession()
+    first = _upload(session, b"same bytes", "reference-image-1.png")
+    again = _upload(session, b"same bytes", "first-frame.png")
+    other = _upload(session, b"other bytes", "reference-image-1.png")
+    assert first == again
+    assert other != first
+    assert re.fullmatch(r"owui-video-[0-9a-f]{32}\.png", first)
+    assert re.fullmatch(r"owui-video-[0-9a-f]{32}\.png", other)
+
+
+def test_upload_names_keep_the_extension_lowercased():
+    """LoadAudio picks its decoder by extension, so it has to survive the rename."""
+    session = FakeSession()
+    assert _upload(session, b"a", "voice-1.WAV", "audio/wav").endswith(".wav")
+    assert _upload(session, b"b", "voice-2.mp3", "audio/mpeg").endswith(".mp3")
+    assert re.fullmatch(r"owui-video-[0-9a-f]{32}", _upload(session, b"c", "frame"))
+
+
+def test_uploads_go_to_the_input_folder_and_never_ask_to_overwrite():
+    session = FakeSession()
+    _upload(session, b"picture", "last-frame.webp", "image/webp")
+    method, url, kwargs = session.calls[0]
+    assert (method, url) == ("POST", "http://comfyui:8188/upload/image")
+    assert kwargs["data"] == {"type": "input", "overwrite": "false"}
+    name, data, content_type = kwargs["files"]["image"]
+    assert (data, content_type) == (b"picture", "image/webp")
+    assert name.endswith(".webp")
+
+
+def test_the_name_comfyui_returns_is_the_one_used():
+    """With a name already taken by different bytes, ComfyUI saves under another
+    name and says so; the workflow must load that one."""
+
+    class RenamingSession(FakeSession):
+        def request(self, method, url, **kwargs):
+            self.calls.append((method, url, kwargs))
+            return FakeResponse({"name": "owui-video-renamed (1).png"})
+
+    assert _upload(RenamingSession(), b"x", "a.png") == "owui-video-renamed (1).png"

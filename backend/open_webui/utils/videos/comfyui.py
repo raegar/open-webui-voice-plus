@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import mimetypes
 import time
 from pathlib import Path, PurePosixPath
@@ -676,7 +677,13 @@ class ComfyUIVideoClient:
         self, image_data: bytes, filename: str, content_type: str
     ) -> str:
         safe_name = Path(filename).name
-        upload_name = f"owui-video-{uuid4().hex}-{safe_name}"
+        # Named by content, so a picture or voice used in many clips is stored in
+        # ComfyUI's input folder once: asked to save a name it already has, ComfyUI
+        # compares the bytes and keeps the existing file when they match. A random
+        # name per upload left a fresh copy of every reference behind every render.
+        # The extension stays because LoadAudio picks its decoder by it.
+        digest = hashlib.sha256(image_data).hexdigest()[:32]
+        upload_name = f"owui-video-{digest}{Path(safe_name).suffix.lower()}"
         response = await self._request(
             "POST",
             "/upload/image",
