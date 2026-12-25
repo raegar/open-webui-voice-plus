@@ -421,6 +421,22 @@ def test_a_repair_that_supplies_the_opening_card_wins(env):
     assert entry.note == "second" and entry.state["opening"] == "Rain on the roof."
 
 
+def test_a_broken_change_log_does_not_cost_the_plan(env, monkeypatch):
+    def boom(*_):
+        raise TypeError("nope")
+
+    monkeypatch.setattr(gm, "describe_changes", boom)
+    env.replies.append(plan_reply())
+    entry = run_pass(env, "a1")
+    assert entry is not None and entry.note == "Sam: hold firm." and entry.patch["changes"] == []
+
+
+def test_observations_sent_as_one_string_are_one_observation(env):
+    env.replies += [plan_reply(observations="cave: Sam agreed"), plan_reply(observations=["a", None, 5, " b "])]
+    assert run_pass(env, "a1").observations == ["cave: Sam agreed"]
+    assert run_pass(env, "a2").observations == ["a", "b"]
+
+
 # --- failures and the running counter ----------------------------------------------
 
 

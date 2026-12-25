@@ -269,6 +269,15 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _names(value: Any) -> list[str]:
+    """A list of non-empty strings, from a field a model may send as one string."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
 def _clip(value: Any, limit: int = MAX_STRING) -> Any:
     if isinstance(value, str):
         return value[:limit]
@@ -333,6 +342,19 @@ def find_state_entry_id(
     return root["id"] if root else None
 
 
+def _item_id(raw: Any, prefix: str, known: dict) -> str:
+    """An item's id as a string. A bare number means that number under the prefix:
+    a model that writes 1 for n1 must update n1, not add a duplicate."""
+    if isinstance(raw, bool):
+        return ""
+    if isinstance(raw, int):
+        raw = str(raw) if raw >= 0 else ""
+    item_id = _text(raw)
+    if item_id.isascii() and item_id.isdigit() and item_id not in known:
+        return f"{prefix}{item_id}"
+    return item_id
+
+
 def _merge_items(existing: list, updates: Any, prefix: str, limit: int) -> list:
     items = [dict(item) for item in existing if isinstance(item, dict)]
     by_id = {item.get("id"): item for item in items if item.get("id")}
@@ -342,8 +364,10 @@ def _merge_items(existing: list, updates: Any, prefix: str, limit: int) -> list:
         if not isinstance(update, dict):
             continue
         update = _clip(update)
-        item_id = _text(update.get("id"))
+        item_id = _item_id(update.get("id"), prefix, by_id)
         if item_id and item_id in by_id:
+            # Before merging, or the raw id (a number, say) would replace the real one.
+            update["id"] = item_id
             by_id[item_id].update(update)
             continue
         if not item_id:
@@ -415,6 +439,12 @@ def apply_plan(state: Optional[dict], plan: dict) -> dict:
     if characters:
         result["characters"] = dict(list(characters.items())[-MAX_CHARACTERS:])
 
+    # Where each NPC stood before this plan, for a status that cannot be read.
+    old_statuses = {
+        npc.get("id"): npc.get("status")
+        for npc in result.get("npcs") or []
+        if isinstance(npc, dict) and npc.get("status") in NPC_STATUSES
+    }
     for key, prefix in PREFIXES.items():
         items = result.get(key) if isinstance(result.get(key), list) else []
         if key in update:
@@ -432,13 +462,26 @@ def apply_plan(state: Optional[dict], plan: dict) -> dict:
         try:
             size = max(1, min(int(clock.get("size", 6)), 12))
             filled = max(0, min(int(clock.get("filled", 0)), size))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError: JSON allows Infinity, and int() does not.
             size, filled = 6, 0
         clock["size"], clock["filled"] = size, filled
 
     for npc in result.get("npcs", []):
-        if npc.get("status") not in NPC_STATUSES:
-            npc["status"] = "planned"
+        status = npc.get("status")
+        if status not in NPC_STATUSES and isinstance(status, str):
+            # "off stage", "On_Stage" and "on-stage" are plain enough.
+            status = re.sub(r"[\s-]+", "_", status.strip().lower())
+        if status not in NPC_STATUSES:
+            # An unreadable status leaves an NPC where they were; a new one waits.
+            status = old_statuses.get(npc.get("id"), "planned")
+        npc["status"] = status
+    # Lists of names and ids, which a model sometimes sends as one string or pads
+    # with nulls. Only where the field is present, so nothing gains an empty list.
+    for key, field in (("npcs", "knows"), ("secrets", "known_by")):
+        for item in result.get(key, []):
+            if field in item:
+                item[field] = _names(item[field])
 
     snapshot = validated_scene_snapshot(plan.get("scene"), result.get("npcs", []))
     if snapshot is not None:
@@ -451,8 +494,8 @@ def apply_plan(state: Optional[dict], plan: dict) -> dict:
         result["scene"] = snapshot
 
     directives = [d for d in result.get("player_directives", []) if isinstance(d, str)]
-    for directive in update.get("player_directives") or []:
-        directive = _text(directive)
+    # One directive sent as a bare string is one directive, not one per letter.
+    for directive in _names(update.get("player_directives")):
         if directive and directive not in directives:
             directives.append(_clip(directive))
     drop = remove.get("player_directives")
@@ -469,7 +512,7 @@ def apply_plan(state: Optional[dict], plan: dict) -> dict:
         for key in ("current", "target"):
             try:
                 merged[key] = max(0, min(int(tension[key]), 10))
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 pass
         if merged:
             result["tension"] = merged
@@ -698,7 +741,8 @@ def describe_changes(before: Optional[dict], after: Optional[dict]) -> list[dict
         if not old:
             add(f"Secret: {secret.get('text', '')}", True)
         elif old.get("known_by") != secret.get("known_by"):
-            known = ", ".join(secret.get("known_by") or []) or "nobody"
+            # States stored before known_by was tidied may hold a string or nulls.
+            known = ", ".join(_names(secret.get("known_by"))) or "nobody"
             add(f"Secret now known by {known}: {secret.get('text', '')}", True)
 
     old_requests = _by_id(before.get("player_requests"))
@@ -1626,11 +1670,14 @@ async def run_gm_pass(
 
                 note = _clip(_text(plan.get("note")), 4000)
                 new_state = promote_introduced(apply_plan(state, plan), note)
-                observations = [
-                    _clip(o, 500) for o in plan.get("observations") or [] if isinstance(o, str)
-                ][:20]
+                observations = [_clip(o, 500) for o in _names(plan.get("observations"))][:20]
                 patch = {k: plan[k] for k in ("update", "remove", "scene") if k in plan}
-                patch["changes"] = describe_changes(before, new_state)
+                try:
+                    patch["changes"] = describe_changes(before, new_state)
+                except Exception:
+                    # The change log is for reading; it must never cost the plan.
+                    log.exception("Could not describe the GM's changes for chat %s", chat_id)
+                    patch["changes"] = []
                 entry = GameMaster.add_entry(
                     user.id,
                     chat_id,

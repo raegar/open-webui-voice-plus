@@ -743,3 +743,170 @@ def test_the_introduce_fallback_only_ever_moves_a_planned_npc():
     assert [n["status"] for n in state["npcs"][:3]] == ["off_stage", "gone", "planned"]
     assert promote_introduced({}, "Introduce: Marek.") == {}
     assert promote_introduced({"npcs": []}, None) == {"npcs": []}
+
+
+# --- A sloppy field in the GM's plan costs that field, not the plan ---------------
+
+from open_webui.utils.game_master import plan_needs_repair  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "sent, expected",
+    [
+        ("Keep it light", ["No violence in this chat", "Keep it light"]),
+        (["Keep it light", None, 5, "  ", " No spiders "], ["No violence in this chat", "Keep it light", "No spiders"]),
+        (5, ["No violence in this chat"]),
+        (None, ["No violence in this chat"]),
+        ({"a": 1}, ["No violence in this chat"]),
+    ],
+)
+def test_directives_sent_in_the_wrong_shape_never_scatter_letters(sent, expected):
+    result = apply_plan(
+        {"player_directives": ["No violence in this chat"]},
+        {"update": {"player_directives": sent}},
+    )
+    assert result["player_directives"] == expected
+
+
+@pytest.mark.parametrize(
+    "sent, stored",
+    [("Sam", ["Sam"]), (["Sam", None, {"n": 1}, 1, " "], ["Sam"]), (5, []), (None, [])],
+)
+def test_who_knows_a_secret_is_stored_as_a_list_of_names(sent, stored):
+    before = {"secrets": [{"id": "s1", "text": "x", "known_by": []}]}
+    after = apply_plan(before, {"update": {"secrets": [{"id": "s1", "known_by": sent}]}})
+    assert after["secrets"][0]["known_by"] == stored
+    lines = [line["text"] for line in describe_changes(before, after)]
+    assert lines == (["Secret now known by Sam: x"] if stored else [])
+
+
+def test_a_secret_or_npc_that_never_said_who_knows_gains_no_empty_list():
+    state = apply_plan(None, {"update": {
+        "secrets": [{"id": "s1", "text": "x"}],
+        "npcs": [{"id": "n1", "name": "Marek"}, {"id": "n2", "name": "Sam", "knows": "s1"}],
+    }})
+    assert "known_by" not in state["secrets"][0] and "knows" not in state["npcs"][0]
+    assert state["npcs"][1]["knows"] == ["s1"]
+
+
+@pytest.mark.parametrize("known_by", ["Sam", ["Sam", None], [1], None, {"a": 1}, 5])
+def test_the_change_log_reads_secrets_stored_before_names_were_tidied(known_by):
+    # Older stored states can hold whatever the model sent.
+    before = {"secrets": [{"id": "s1", "text": "x", "known_by": ["Alex"]}]}
+    after = {"secrets": [{"id": "s1", "text": "x", "known_by": known_by}]}
+    (line,) = describe_changes(before, after)
+    assert line["text"] in ("Secret now known by Sam: x", "Secret now known by nobody: x")
+
+
+def test_infinity_in_a_clock_or_the_tension_is_ignored_not_fatal():
+    inf = float("inf")
+    plan = {"update": {
+        "clocks": [{"id": "c1", "label": "patience", "filled": inf}],
+        "tension": {"current": inf, "target": 3},
+    }}
+    state = apply_plan(None, plan)
+    assert (state["clocks"][0]["filled"], state["clocks"][0]["size"]) == (0, 6)
+    assert state["tension"] == {"target": 3}
+    assert plan_needs_repair(None, {**plan, "note": "x"}) is False
+
+
+@pytest.mark.parametrize(
+    "sent, expected",
+    [
+        ("off stage", "off_stage"),
+        ("On_Stage", "on_stage"),
+        ("on-stage", "on_stage"),
+        (" Gone ", "gone"),
+        # Unreadable: they stay where they were.
+        ("lurking", "off_stage"),
+        (None, "off_stage"),
+        (5, "off_stage"),
+        (["on_stage"], "off_stage"),
+    ],
+)
+def test_an_npc_status_is_read_leniently_and_never_resets_someone_already_met(sent, expected):
+    state = {"npcs": [{"id": "n1", "name": "Marek", "status": "off_stage", "look": "grey coat"}]}
+    result = apply_plan(state, {"update": {"npcs": [{"id": "n1", "status": sent}]}})
+    assert result["npcs"] == [{"id": "n1", "name": "Marek", "status": expected, "look": "grey coat"}]
+
+
+def test_a_new_npc_with_an_unreadable_status_waits_in_the_wings():
+    result = apply_plan(
+        {"npcs": [{"id": "n1", "name": "Marek", "status": "on_stage"}]},
+        {"update": {"npcs": [{"id": "n2", "name": "Sam", "status": "lurking"}, {"name": "Alex"}]}},
+    )
+    assert [n["status"] for n in result["npcs"]] == ["on_stage", "planned", "planned"]
+
+
+@pytest.mark.parametrize("sent_id", [1, "1", " 1 "])
+def test_a_bare_number_for_an_id_updates_that_item_instead_of_adding_a_copy(sent_id):
+    state = {"npcs": [{"id": "n1", "name": "Marek", "status": "on_stage"}]}
+    result = apply_plan(state, {"update": {"npcs": [{"id": sent_id, "want": "the ledger"}]}})
+    assert result["npcs"] == [{"id": "n1", "name": "Marek", "status": "on_stage", "want": "the ledger"}]
+
+
+def test_ids_that_are_not_usable_get_the_next_free_one():
+    state = {"npcs": [{"id": "n1", "name": "Marek", "status": "on_stage"}]}
+    result = apply_plan(state, {"update": {"npcs": [
+        {"id": 3, "name": "Sam"}, {"id": True, "name": "Alex"}, {"id": -1, "name": "the porter"},
+        {"id": ["n1"], "name": "the clerk"},
+    ]}})
+    assert [n["id"] for n in result["npcs"]] == ["n1", "n3", "n2", "n4", "n5"]
+    assert all(isinstance(n["id"], str) for n in result["npcs"])
+
+
+def test_an_item_stored_under_a_bare_number_is_still_found_by_it():
+    # A plan stored before ids were tidied may hold "1"; it must keep updating in place.
+    state = {"threads": [{"id": "1", "title": "the ledger", "status": "seeded"}]}
+    result = apply_plan(state, {"update": {"threads": [{"id": 1, "status": "rising"}]}})
+    assert result["threads"] == [{"id": "1", "title": "the ledger", "status": "rising"}]
+
+
+JUNK = [None, 5, -1, 1.5, float("inf"), True, "text", "", [], [1], [None], ["a"], {}, {"a": 1},
+        [{"id": 5}], [{"id": None}], [[]], {"a": None}, {"a": {"b": [1]}}]
+FIELDS = ["premise", "characters", "npcs", "threads", "clocks", "secrets", "player_requests",
+          "player_directives", "tension", "arc"]
+LIVED_IN = {
+    "premise": "A debt comes due.",
+    "characters": {"Sam": {"want": "out", "stance": {"leaving": {"position": "no"}}}},
+    "npcs": [{"id": "n1", "name": "Marek", "status": "on_stage", "knows": ["s1"]}],
+    "threads": [{"id": "t1", "title": "the ledger", "status": "rising"}],
+    "clocks": [{"id": "c1", "label": "patience", "filled": 2, "size": 6}],
+    "secrets": [{"id": "s1", "text": "x", "known_by": ["Sam"]}],
+    "player_requests": [{"id": "r1", "text": "a rival", "status": "planned"}],
+    "player_directives": ["No spiders"],
+    "tension": {"current": 3, "target": 5},
+    "arc": {"destination": "a reckoning", "milestones": [{"id": "m1", "beat": "b", "status": "current"}]},
+    "scene": {"location": "the hall", "npc_ids": ["n1"]},
+}
+
+
+@pytest.mark.parametrize("field", FIELDS)
+def test_no_junk_value_in_a_plan_can_raise(field):
+    for state in (None, LIVED_IN):
+        for junk in JUNK:
+            wrapped = [
+                {"update": {field: junk}},
+                {"remove": {field: junk}, "scene": junk, "observations": junk, "opening": junk},
+                {"update": junk, "remove": junk, "note": junk},
+            ]
+            if field in ("npcs", "threads", "clocks", "secrets", "player_requests"):
+                # The same junk as each property of one item.
+                wrapped += [{"update": {field: [{"id": "x1", key: junk}]}}
+                            for key in ("id", "name", "status", "filled", "size", "knows", "known_by", "text")]
+            if field == "arc":
+                wrapped += [{"update": {"arc": {key: junk}}} for key in ("destination", "milestones", "twists")]
+            if field == "characters":
+                wrapped += [{"update": {"characters": {"Sam": junk}}},
+                            {"update": {"characters": {"Sam": {"stance": junk}}}},
+                            {"update": {"characters": {"Sam": {"stance": {"leaving": junk}}}}}]
+            for plan in wrapped:
+                after = apply_plan(state, plan)
+                plan_needs_repair(state, plan)
+                describe_changes(state, after)
+                render_director_notes("note", after)
+                # Whatever came in, the stored shapes hold.
+                assert all(isinstance(n["id"], str) and n["status"] for n in after.get("npcs", []))
+                assert all(isinstance(d, str) for d in after.get("player_directives", []))
+                assert all(isinstance(s.get("known_by", []), list) for s in after.get("secrets", []))
+    assert LIVED_IN["npcs"][0]["status"] == "on_stage"
