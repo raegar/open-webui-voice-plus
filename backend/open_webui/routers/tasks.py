@@ -41,6 +41,21 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
+async def run_task_inlet(request, payload, user, models):
+    """Pipeline inlet for a background task (title, tags, image prompt ...).
+
+    A task prompt is not something the user said, so toggleable pipeline filters
+    (the memory pipeline) never see it: an empty selection drops them in the
+    patched get_sorted_filters, and the memory filter's own check skips too.
+    The key is removed again so it is not forwarded to the provider.
+    """
+    payload["filter_ids"] = []
+    payload = await process_pipeline_inlet_filter(request, payload, user, models)
+    if isinstance(payload, dict):
+        payload.pop("filter_ids", None)
+    return payload
+
+
 ##################################
 #
 # Task Endpoints
@@ -245,7 +260,7 @@ async def generate_title(
 
     # Process the payload through the pipeline
     try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
+        payload = await run_task_inlet(request, payload, user, models)
     except Exception as e:
         raise e
 
@@ -318,7 +333,7 @@ async def generate_follow_ups(
 
     # Process the payload through the pipeline
     try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
+        payload = await run_task_inlet(request, payload, user, models)
     except Exception as e:
         raise e
 
@@ -391,7 +406,7 @@ async def generate_chat_tags(
 
     # Process the payload through the pipeline
     try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
+        payload = await run_task_inlet(request, payload, user, models)
     except Exception as e:
         raise e
 
@@ -458,7 +473,7 @@ async def generate_image_prompt(
 
     # Process the payload through the pipeline
     try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
+        payload = await run_task_inlet(request, payload, user, models)
     except Exception as e:
         raise e
 
@@ -543,7 +558,7 @@ async def generate_queries(
 
     # Process the payload through the pipeline
     try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
+        payload = await run_task_inlet(request, payload, user, models)
     except Exception as e:
         raise e
 
@@ -628,7 +643,7 @@ async def generate_autocompletion(
 
     # Process the payload through the pipeline
     try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
+        payload = await run_task_inlet(request, payload, user, models)
     except Exception as e:
         raise e
 
@@ -697,7 +712,7 @@ async def generate_emoji(
 
     # Process the payload through the pipeline
     try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
+        payload = await run_task_inlet(request, payload, user, models)
     except Exception as e:
         raise e
 
@@ -752,7 +767,7 @@ async def generate_moa_response(
 
     # Process the payload through the pipeline
     try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
+        payload = await run_task_inlet(request, payload, user, models)
     except Exception as e:
         raise e
 
