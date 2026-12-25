@@ -6,6 +6,11 @@
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 	import { excludeAttachedNpcs } from '$lib/utils/sceneCast';
 	import { pruneUnspokenVoices } from '$lib/utils/voiceCasting';
+	import {
+		parseTrackedJobs,
+		pollTrackedJobs,
+		renderElapsedSeconds
+	} from '$lib/utils/videoStudio/jobTracking';
 	import { deleteFileById } from '$lib/apis/files';
 	import {
 		cancelVideoGenerationJob,
@@ -205,6 +210,9 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	// waiting or rendering. The server is authoritative on order and position, so a
 	// phone and a desktop looking at the same queue agree.
 	let trackedJobIds: string[] = [];
+	// Jobs whose submit request has not returned yet. The server only registers a job
+	// once the whole request has arrived, so the poller must not ask about these.
+	const submittingJobIds = new Set<string>();
 	let queueJobs: VideoGenerationJob[] = [];
 	let queuePolling = false;
 	let destroyed = false;
@@ -1161,8 +1169,9 @@ Write the complete revised brief now.`
 	$: promptSpokenWords = countSpokenWords(productionPrompt);
 	$: promptSpeechBudget = speechBudget(duration);
 
+	// Counts on from whatever elapsedSeconds holds: the poller sets it from the job's
+	// own start time first, so a reload mid-render does not restart the count at 0.
 	const startElapsedTimer = () => {
-		elapsedSeconds = 0;
 		if (elapsedTimer) clearInterval(elapsedTimer);
 		elapsedTimer = setInterval(() => (elapsedSeconds += 1), 1000);
 	};
@@ -1183,18 +1192,8 @@ Write the complete revised brief now.`
 
 	const activeJobStorageKey = () => `owui-video-generation-job:${$user?.id ?? 'default'}`;
 
-	const readTrackedJobs = (): string[] => {
-		const raw = localStorage.getItem(activeJobStorageKey());
-		if (!raw) return [];
-		try {
-			const parsed = JSON.parse(raw);
-			return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
-		} catch {
-			// Before the queue this key held one job id as a bare string, which is not
-			// JSON. Carry that job over rather than dropping a render already running.
-			return [raw];
-		}
-	};
+	const readTrackedJobs = (): string[] =>
+		parseTrackedJobs(localStorage.getItem(activeJobStorageKey()));
 
 	const writeTrackedJobs = (ids: string[]) => {
 		if (ids.length) localStorage.setItem(activeJobStorageKey(), JSON.stringify(ids));
@@ -1342,58 +1341,48 @@ Write the complete revised brief now.`
 		if (resumed && trackedJobIds.length) toast.info('Reconnected to the video generation queue.');
 		try {
 			while (!destroyed && trackedJobIds.length > 0) {
-				const active: VideoGenerationJob[] = [];
-				for (const jobId of [...trackedJobIds]) {
-					let job: VideoGenerationJob;
-					try {
-						job = await getVideoGenerationJob(localStorage.token, jobId);
-					} catch (error) {
-						const message = String(error);
-						if (message.includes('Video generation job not found')) {
-							// Pruned, or lost when the server restarted. Nothing to wait for.
-							untrackJob(jobId);
-							toast.error('A generation is no longer on the server and has been dropped.');
-						}
-						// Browsers suspend requests while a phone is locked, so any other
-						// failure keeps the job and retries on the next tick.
-						continue;
-					}
-					if (job.status === 'completed') {
-						untrackJob(jobId);
-						const result = job.result?.[0] as GeneratedVideo | undefined;
-						if (result?.url) {
-							// Only now does the previous clip move to history: with a queue,
-							// submitting is no longer the moment a new video replaces it.
-							archiveCurrentVideo();
-							currentVideo = result;
-							// It may already be a history card if it finished before this page loaded.
-							videoHistory = videoHistory.filter((item) => item.url !== result.url);
-							// The seed field is not filled here: it was filled when this job was
-							// submitted, and refilling it now would undo a clear made while it rendered.
-							toast.success('MiniMax H3 video completed.');
-						} else {
-							toast.error('A completed generation returned no video.');
-						}
-						continue;
-					}
-					if (job.status === 'failed') {
-						untrackJob(jobId);
-						toast.error(`Video generation failed: ${job.error ?? 'unknown error'}`);
-						continue;
-					}
-					if (job.status === 'cancelled') {
-						untrackJob(jobId);
-						continue;
-					}
-					active.push(job);
+				const pass = await pollTrackedJobs({
+					ids: [...trackedJobIds],
+					submitting: submittingJobIds,
+					previous: queueJobs,
+					getJob: (jobId) => getVideoGenerationJob(localStorage.token, jobId),
+					isMissing: (error) => String(error).includes('Video generation job not found')
+				});
+				for (const jobId of pass.missing) {
+					// Pruned, or lost when the server restarted. Nothing to wait for.
+					untrackJob(jobId);
+					toast.error('A generation is no longer on the server and has been dropped.');
 				}
+				for (const job of pass.completed) {
+					untrackJob(job.job_id);
+					const result = job.result?.[0] as GeneratedVideo | undefined;
+					if (result?.url) {
+						// Only now does the previous clip move to history: with a queue,
+						// submitting is no longer the moment a new video replaces it.
+						archiveCurrentVideo();
+						currentVideo = result;
+						// It may already be a history card if it finished before this page loaded.
+						videoHistory = videoHistory.filter((item) => item.url !== result.url);
+						// The seed field is not filled here: it was filled when this job was
+						// submitted, and refilling it now would undo a clear made while it rendered.
+						toast.success('MiniMax H3 video completed.');
+					} else {
+						toast.error('A completed generation returned no video.');
+					}
+				}
+				for (const job of pass.failed) {
+					untrackJob(job.job_id);
+					toast.error(`Video generation failed: ${job.error ?? 'unknown error'}`);
+				}
+				for (const job of pass.cancelled) untrackJob(job.job_id);
+				// A job cancelled from this page while the pass was in flight is already untracked.
+				const active = pass.active.filter((job) => trackedJobIds.includes(job.job_id));
 				queueJobs = active;
 				const running = active.find((job) => job.status === 'running');
 				generating = active.length > 0;
 				if (running) {
 					// Time the render, not the wait: started_at is when it left the queue.
-					const since = running.started_at ?? running.created_at;
-					elapsedSeconds = Math.max(0, Math.floor(Date.now() / 1000 - since));
+					elapsedSeconds = renderElapsedSeconds(running, Date.now());
 					if (!elapsedTimer) startElapsedTimer();
 				} else {
 					stopElapsedTimer();
@@ -1503,6 +1492,7 @@ Write the complete revised brief now.`
 		}
 		// Track the job before submitting: if the response is lost in transit the job
 		// may still have been accepted, and the poller will find it.
+		submittingJobIds.add(jobId);
 		trackedJobIds = [...trackedJobIds, jobId];
 		writeTrackedJobs(trackedJobIds);
 		// Tag the video with its chat, so the chat can find its latest seed on another device.
@@ -1555,12 +1545,19 @@ Write the complete revised brief now.`
 			setSeed(parsedSeed);
 			// The chat's next generation starts from this style until it is changed.
 			rememberChatStyle(submittedChatId, submittedStyle, submittedPov);
-			toast.success(
-				ahead > 0
-					? `Queued with ${ahead} generation${ahead === 1 ? '' : 's'} ahead of it.`
-					: 'Generation started.'
-			);
+			if (!accepted) {
+				// Both attempts lost their connection. The job may still have been accepted,
+				// so it stays tracked and the poller finds out.
+				toast.warning('The server did not confirm the request. Checking the queue...');
+			} else {
+				toast.success(
+					ahead > 0
+						? `Queued with ${ahead} generation${ahead === 1 ? '' : 's'} ahead of it.`
+						: 'Generation started.'
+				);
+			}
 		} finally {
+			submittingJobIds.delete(jobId);
 			submitting = false;
 		}
 		void pollQueue();
