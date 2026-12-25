@@ -7,10 +7,12 @@
 		updateScheduledJob,
 		deleteScheduledJob,
 		runScheduledJob,
+		setScheduledJobEnabled,
 		type ScheduledJob,
 		type ScheduledJobForm
 	} from '$lib/apis/scheduled-jobs';
 	import ScheduledJobEditor from './ScheduledJobEditor.svelte';
+	import { hiddenChatIds } from '$lib/stores';
 
 	const i18n = getContext('i18n');
 
@@ -19,6 +21,9 @@
 	let showEditor = false;
 	let editingJob: (ScheduledJobForm & { id?: string }) | null = null;
 	let deletingId: string | null = null;
+
+	// In work mode a job on a private chat is not listed: its title and message would show.
+	$: visibleJobs = jobs.filter((job) => !$hiddenChatIds.has(job.chat_id));
 
 	onMount(async () => {
 		await loadJobs();
@@ -99,16 +104,7 @@
 
 	async function handleToggle(job: ScheduledJob) {
 		try {
-			await updateScheduledJob(localStorage.token, job.id, {
-				title: job.title,
-				chat_id: job.chat_id,
-				model_id: job.model_id,
-				prompt: job.prompt,
-				schedule: job.schedule,
-				hour: job.hour,
-				minute: job.minute,
-				enabled: !job.enabled
-			});
+			await setScheduledJobEnabled(localStorage.token, job.id, !job.enabled);
 			await loadJobs();
 		} catch (e) {
 			toast.error(`${e}`);
@@ -143,13 +139,13 @@
 
 		{#if !loaded}
 			<div class="text-sm text-gray-400">{$i18n.t('Loading...')}</div>
-		{:else if jobs.length === 0}
+		{:else if visibleJobs.length === 0}
 			<div class="text-sm text-gray-400 py-8 text-center">
 				{$i18n.t('No scheduled jobs yet. Click "New Job" to create one.')}
 			</div>
 		{:else}
 			<div class="flex flex-col gap-2">
-				{#each jobs as job (job.id)}
+				{#each visibleJobs as job (job.id)}
 					<div
 						class="flex items-start gap-3 p-4 rounded-xl bg-gray-50 dark:bg-gray-850 border border-gray-200 dark:border-gray-700"
 					>
