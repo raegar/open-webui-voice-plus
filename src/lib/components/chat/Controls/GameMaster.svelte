@@ -133,6 +133,13 @@
 		void loadCharacters();
 	}
 
+	// Before a chat exists the pending settings are the only truth, so the box follows
+	// them unless it is being typed in. "New Chat" clears them without a change of chat,
+	// and the old agenda would otherwise stay on show without being used.
+	$: if (!hasChat && !editingAgenda && agenda !== (pending?.agenda ?? '')) {
+		agenda = pending?.agenda ?? '';
+	}
+
 	$: if ($gameMasterVersion !== seenVersion) {
 		seenVersion = $gameMasterVersion;
 		void refresh();
