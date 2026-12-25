@@ -1046,3 +1046,83 @@ def test_only_a_change_of_name_with_the_same_look_is_a_rename():
     assert renamed_npcs(before, after) == {"n1": ("the hooded stranger", "Marek")}
     assert renamed_npcs(None, after) == {} and renamed_npcs(before, None) == {}
     assert renamed_npcs({"npcs": "odd"}, {"npcs": [None, 5]}) == {}
+
+
+# --- Plans stored by earlier versions keep loading ----------------------------------
+
+import copy  # noqa: E402
+import json  # noqa: E402
+
+# As earlier versions could store it: no scene, arc or opening yet, names and ids
+# kept exactly as the model sent them (a bare string for a list, a null among the
+# names, an id that is only a number).
+OLD_STATE = {
+    "premise": "A debt comes due.",
+    "characters": {
+        "Sam": {"want": "out of the city", "stance": {"leaving": {"position": "no", "price": "the truth"}}},
+    },
+    "npcs": [
+        {"id": "n1", "name": "Marek", "status": "on_stage", "card": "the nephew", "look": "grey coat",
+         "knows": "s1"},
+        {"id": "n2", "name": "the clerk", "status": "entering", "card": "a witness", "look": "blue cap"},
+        {"id": "3", "name": "the porter", "status": "planned"},
+        {"id": "n4", "name": "the guard", "status": "gone", "knows": ["s1", None]},
+    ],
+    "threads": [{"id": "1", "title": "the ledger", "status": "rising", "next_beat": "it surfaces"}],
+    "clocks": [{"id": "c1", "label": "patience", "filled": 2, "size": 6}],
+    "secrets": [
+        {"id": "s1", "text": "Sam has the key", "known_by": "Sam"},
+        {"id": "s2", "text": "the ledger is forged", "known_by": ["Marek", None]},
+        {"id": "s3", "text": "nobody knows this"},
+    ],
+    "player_requests": [{"id": "r1", "text": "a rival", "status": "planned"}],
+    "player_directives": ["No spiders"],
+    "tension": {"current": 3, "target": 5},
+}
+OLDEST_STATE = {"premise": "A debt comes due.", "npcs": [{"id": "n1", "name": "Marek", "status": "on_stage"}]}
+
+
+@pytest.mark.parametrize("stored", [OLD_STATE, OLDEST_STATE, {}])
+def test_a_stored_plan_is_read_and_shown_to_the_gm_exactly_as_it_was_saved(stored):
+    before = copy.deepcopy(stored)
+    messages = build_gm_messages(
+        characters=[], player_character_id="", config={}, chat_instructions="",
+        state=stored, last_note="Sam: hold firm.", conversation=[{"role": "user", "content": "Hi"}],
+    )
+    if stored:
+        assert json.dumps(stored, ensure_ascii=False, indent=1) in messages[1]["content"]
+    render_director_notes("Sam: hold firm.", stored)
+    state_as_of(stored, "Sam: hold firm.", STAMPED, "u3", "a1", 0)
+    scene_npcs(stored, {})
+    npcs_needing_portraits(stored, {})
+    renamed_npcs(stored, stored)
+    describe_changes(stored, stored)
+    assert stored == before
+
+
+def test_the_next_plan_on_an_old_state_keeps_everything_it_does_not_mention():
+    plan = {
+        "note": "Sam: hold firm.",
+        "scene": {"location": "the hall", "npc_ids": ["n1"]},
+        "update": {"threads": [{"id": 1, "status": "climax"}], "npcs": [{"id": 3, "want": "a tip"}]},
+    }
+    assert plan_needs_repair(OLD_STATE, plan) is False
+    result = apply_plan(OLD_STATE, plan)
+
+    # Items stored under a bare number are still found by it, and keep that id.
+    assert result["threads"] == [{**OLD_STATE["threads"][0], "status": "climax"}]
+    assert result["npcs"][2] == {**OLD_STATE["npcs"][2], "want": "a tip"}
+    assert [n["id"] for n in result["npcs"]] == ["n1", "n2", "3", "n4"]
+    assert [n["status"] for n in result["npcs"]] == ["on_stage", "entering", "planned", "gone"]
+    # Names kept as one string or with nulls are tidied into lists; nothing is lost.
+    assert [n.get("knows") for n in result["npcs"]] == [["s1"], None, None, ["s1"]]
+    assert [s.get("known_by") for s in result["secrets"]] == [["Sam"], ["Marek"], None]
+    for key in ("premise", "characters", "clocks", "player_requests", "player_directives", "tension"):
+        assert result[key] == OLD_STATE[key]
+    assert result["scene"] == {"location": "the hall", "npc_ids": ["n1"]}
+    assert "arc" not in result and "opening" not in result
+
+    lines = [line["text"] for line in describe_changes(OLD_STATE, result)]
+    assert "Thread 'the ledger': rising → climax" in lines
+    notes = render_director_notes(plan["note"], result)
+    assert "Required in this reply" in notes and "the clerk: a witness." in notes

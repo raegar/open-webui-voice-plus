@@ -368,6 +368,40 @@ def test_table_talk_before_the_entrance_leaves_it_pending(env):
     assert asyncio.run(scenario()).state["npcs"][0]["status"] == "entering"
 
 
+# --- a campaign begun on an earlier version -----------------------------------------
+
+
+def test_a_pass_builds_on_a_plan_stored_by_an_earlier_version(env):
+    # No scene, arc or timestamps; names and ids kept as the model sent them.
+    old = {
+        "premise": "A debt comes due.",
+        "npcs": [
+            {"id": "n1", "name": "Marek", "status": "entering", "card": "the nephew", "knows": "s1"},
+            {"id": "2", "name": "the clerk", "status": "planned"},
+        ],
+        "secrets": [{"id": "s1", "text": "Sam has the key", "known_by": "Sam"}],
+        "player_directives": ["No spiders"],
+    }
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=old, note="hold")
+    assert "Required in this reply" in gm.get_director_notes("user", "chat", "u2")
+
+    env.replies.append(plan_reply(
+        scene={"location": "the hall", "npc_ids": ["n1"]},
+        update={"npcs": [{"id": 2, "want": "a tip"}], "secrets": [{"id": "s1", "known_by": ["Sam", "Marek"]}]},
+    ))
+    entry = run_pass(env, "a2")
+
+    assert entry.error == "" and len(env.calls) == 1
+    assert [(n["id"], n["status"]) for n in entry.state["npcs"]] == [("n1", "on_stage"), ("2", "planned")]
+    assert entry.state["npcs"][1]["want"] == "a tip" and entry.state["npcs"][0]["knows"] == ["s1"]
+    assert entry.state["secrets"][0]["known_by"] == ["Sam", "Marek"]
+    assert entry.state["premise"] == old["premise"]
+    assert entry.state["player_directives"] == ["No spiders"]
+    assert {"text": "Secret now known by Sam, Marek: Sam has the key", "spoiler": True} in entry.patch["changes"]
+    # The stored entry it built on is untouched.
+    assert env.table.entries[0].state == old
+
+
 # --- cadence ------------------------------------------------------------------------
 
 
