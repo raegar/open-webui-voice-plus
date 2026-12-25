@@ -200,7 +200,7 @@
 				toast.info($i18n.t('No clothing changes found in the recent conversation.'));
 			}
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			refreshingStates = false;
 		}
@@ -211,7 +211,7 @@
 			settings.set({ ...($settings as any), autoTrackCharacterState: enabled });
 			await updateUserSettings(localStorage.token, { ui: $settings });
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		}
 	};
 
@@ -274,7 +274,7 @@
 				dropDraft(characterId);
 			}
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 			revert();
 		} finally {
 			savingOutfit = null;

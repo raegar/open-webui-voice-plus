@@ -4,13 +4,24 @@ import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 import { getChatVideoCharacters, setVideoCharacterState } from '$lib/apis/videos';
 import { characterStateVersion, models, settings } from '$lib/stores';
 
+import {
+	cleanMessageText,
+	dropOvertakenChanges,
+	outfitStateText,
+	parseStates,
+	recentTranscript,
+	resolveStateUpdates,
+	type TrackedCharacter
+} from './characterStateText';
+
+// The pane imports this from here.
+export { outfitStateText };
+
 // The automatic pass runs every turn, so it stays cheap and only looks at the latest
 // exchange. A manual refresh is deliberate and infrequent, so it can afford a much
 // wider window — which is what catches changes the narrow automatic pass missed.
 const AUTO_TURNS = 4;
 const MANUAL_TURNS = 24;
-// Matches the max_length on the API's state field.
-const MAX_STATE = 2000;
 
 const SYSTEM = `You maintain a continuity record of what each character is currently wearing in a roleplay.
 
@@ -43,61 +54,6 @@ const trackerModel = (modelId: string): string => {
 };
 
 /**
- * Names are matched ignoring case and surrounding whitespace. Matching stays
- * whole-name: profiles like "Alex", "Alex (A.I.)" and "Alex (2007)" coexist in
- * the library, so anything looser would put one character's clothes on another.
- */
-const nameKey = (name: string): string => name.trim().toLowerCase();
-
-/**
- * What "Currently wearing" says for a character dressed in a library outfit. The chat
- * model follows the Currently line far more reliably than the outfit block above it,
- * so the outfit is spelled out there in full rather than left to be inferred. Cut at
- * a sentence end where possible, since the API caps state at MAX_STATE.
- */
-export const outfitStateText = (outfit: { name: string; description: string }): string => {
-	const description = outfit.description.trim();
-	const full = description ? `${outfit.name.trim()}: ${description}` : outfit.name.trim();
-	if (full.length <= MAX_STATE) return full;
-	const cut = full.slice(0, MAX_STATE);
-	const sentenceEnd = cut.lastIndexOf('. ');
-	return sentenceEnd > MAX_STATE / 2 ? cut.slice(0, sentenceEnd + 1) : cut;
-};
-
-type TrackedCharacter = {
-	id: string;
-	name: string;
-	description: string;
-	state: string;
-	// What DEFAULT restores: the assigned outfit spelled out, or '' for their own clothes.
-	defaultState: string;
-};
-
-const asText = (content: unknown): string => {
-	if (typeof content === 'string') return content;
-	if (Array.isArray(content)) {
-		return content
-			.filter((part: any) => part?.type === 'text' && typeof part?.text === 'string')
-			.map((part: any) => part.text)
-			.join(' ');
-	}
-	return '';
-};
-
-/** Strip a ```json fence if the model added one despite being told not to. */
-const parseStates = (raw: string): Record<string, string> => {
-	const cleaned = raw
-		.replace(/^\s*```(?:json)?\s*/i, '')
-		.replace(/\s*```\s*$/i, '')
-		.trim();
-	const start = cleaned.indexOf('{');
-	const end = cleaned.lastIndexOf('}');
-	if (start === -1 || end <= start) return {};
-	const parsed = JSON.parse(cleaned.slice(start, end + 1));
-	return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-};
-
-/**
  * Update the recorded state of dress for characters attached to this chat, from the
  * latest exchange. Fire-and-forget: it runs after the reply is already on screen and
  * must never surface an error or delay the conversation.
@@ -126,15 +82,13 @@ export const syncCharacterState = async (
 					? `wearing ${c.outfit.name}${c.outfit.description ? `: ${c.outfit.description}` : ''}`
 					: (c.description ?? ''),
 				state: c.state ?? '',
-				defaultState: c.outfit ? outfitStateText(c.outfit) : ''
+				defaultState: c.outfit ? outfitStateText(c.outfit) : '',
+				outfitId: c.outfit?.id ?? ''
 			}));
 		if (tracked.length === 0) return { updated: [] };
 
-		const recent = messages
-			.slice(-(manual ? MANUAL_TURNS : AUTO_TURNS))
-			.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${asText(m.content).trim()}`)
-			.filter((line) => line.length > 12)
-			.join('\n\n');
+		// Reasoning and tool-call blocks are cut first: they are not part of the story.
+		const recent = recentTranscript(messages, manual ? MANUAL_TURNS : AUTO_TURNS);
 		if (!recent) return { updated: [] };
 
 		const roster = tracked
@@ -159,29 +113,27 @@ export const syncCharacterState = async (
 		const content = response?.choices?.[0]?.message?.content;
 		if (typeof content !== 'string' || !content.trim()) return { updated: [] };
 
-		const updates = parseStates(content);
-		// A reply that differs only in case or padding still has to land; a lookup
-		// miss here is invisible and looks exactly like a character never updating.
-		const byName = new Map<string, unknown>();
-		for (const [key, value] of Object.entries(updates)) {
-			byName.set(nameKey(key), value);
+		let updates: Record<string, unknown>;
+		try {
+			// A reasoning model's answer can carry its thinking in front of the object.
+			updates = parseStates(cleanMessageText(content));
+		} catch {
+			// An answer that is not JSON changes nothing. Only someone who asked is told,
+			// and in words rather than as the parser's SyntaxError.
+			if (manual) throw new Error('The model did not return a usable answer. Try again.');
+			return { updated: [] };
+		}
+		let changes = resolveStateUpdates(tracked, updates);
+		if (changes.length) {
+			// Read the roster again so a state or outfit set by hand while the model was
+			// answering is not written over.
+			const current = await getChatVideoCharacters(localStorage.token, chatId);
+			changes = dropOvertakenChanges(changes, tracked, current);
 		}
 		const updated: string[] = [];
-		for (const character of tracked) {
-			const next = Object.prototype.hasOwnProperty.call(updates, character.name)
-				? updates[character.name]
-				: byName.get(nameKey(character.name));
-			// Only a non-empty string that actually differs counts as a change, so a
-			// malformed reply or an unchanged character never clears what is recorded.
-			if (typeof next !== 'string') continue;
-			let value = next.trim().slice(0, MAX_STATE);
-			if (!value) continue;
-			// Back in their default: the assigned outfit spelled out, or an empty record so
-			// their own clothes show through, never a guessed outfit.
-			if (value.replace(/["'.]/g, '').toUpperCase() === 'DEFAULT') value = character.defaultState;
-			if (value === character.state) continue;
-			await setVideoCharacterState(localStorage.token, chatId, character.id, value);
-			updated.push(character.name);
+		for (const change of changes) {
+			await setVideoCharacterState(localStorage.token, chatId, change.id, change.value);
+			updated.push(change.name);
 		}
 		// Let an open Controls pane pick the new values up rather than showing stale text.
 		if (updated.length) characterStateVersion.update((n) => n + 1);
