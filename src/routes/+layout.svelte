@@ -35,7 +35,8 @@
 		showControls,
 		showFileNavPath,
 		showFileNavDir,
-		pyodideWorker
+		pyodideWorker,
+		hiddenChatIds
 	} from '$lib/stores';
 	import { getFileContentById } from '$lib/apis/files';
 	import { goto } from '$app/navigation';
@@ -57,6 +58,7 @@
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL, WEBUI_HOSTNAME } from '$lib/constants';
 	import { bestMatchingLanguage, displayFileHandler } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
+	import { shouldAnnounce } from '$lib/utils/workMode';
 
 	import NotificationToast from '$lib/components/NotificationToast.svelte';
 	import AppSidebar from '$lib/components/app/AppSidebar.svelte';
@@ -436,12 +438,22 @@
 		const type = event?.data?.type ?? null;
 		const data = event?.data?.data ?? null;
 
+		if (type === 'chat:message:incoming') {
+			// The message may have started a chat the sidebar does not list yet. Not awaited,
+			// so a slow or failed refresh cannot hold back the announcement below.
+			currentChatPage.set(1);
+			getChatList(localStorage.token, 1)
+				.then((list) => chats.set(list))
+				.catch(() => {});
+		}
+
 		if ((event.chat_id !== $chatId && !$temporaryChatEnabled) || isFocused) {
 			if (type === 'chat:completion' || type === 'chat:message:incoming') {
 				const { done, content, title } = data;
 				const displayTitle = title || $i18n.t('New Chat');
 
-				if (done) {
+				// In work mode a private chat is not announced: its title and text stay off screen.
+				if (shouldAnnounce(event.chat_id, $hiddenChatIds, done)) {
 					if ($settings?.notificationSoundAlways ?? false) {
 						playingNotificationSound.set(true);
 
@@ -472,12 +484,6 @@
 						duration: 15000,
 						unstyled: true
 					});
-				}
-
-				if (type === 'chat:message:incoming') {
-					// The message may have started a chat the sidebar does not list yet.
-					currentChatPage.set(1);
-					await chats.set(await getChatList(localStorage.token, $currentChatPage));
 				}
 			} else if (type === 'chat:title') {
 				currentChatPage.set(1);

@@ -16,8 +16,5 @@ export const markChatPrivate = async (chatId: string, isPrivate: boolean) => {
 	});
 };
 
-/** Leave hidden chats out of a list, keeping null (still loading) as null. */
-export const withoutHidden = <T extends { id: string }>(
-	items: T[] | null,
-	hidden: Set<string>
-): T[] | null => (items && hidden.size ? items.filter((item) => !hidden.has(item.id)) : items);
+// The pure decisions live in workMode.ts; lists keep importing this one from here.
+export { withoutHidden } from './workMode';
