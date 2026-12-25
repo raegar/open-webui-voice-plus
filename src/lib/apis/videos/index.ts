@@ -1,4 +1,5 @@
 import { VIDEOS_API_BASE_URL } from '$lib/constants';
+import { createJobId } from '$lib/utils/videoStudio/jobId';
 
 export type VideoGenerationOptions = {
 	mode?: 'text' | 'reference';
@@ -192,7 +193,8 @@ export const videoGenerations = async (
 	chatId?: string,
 	messageId?: string
 ) => {
-	const jobId = crypto.randomUUID();
+	// Not crypto.randomUUID(): it is undefined when the app is opened over plain http.
+	const jobId = createJobId();
 	try {
 		await startVideoGenerationJob(token, jobId, prompt, options, chatId, messageId);
 	} catch (error) {
@@ -211,6 +213,8 @@ export const videoGenerations = async (
 			const job = await getVideoGenerationJob(token, jobId);
 			if (job.status === 'completed') return job.result;
 			if (job.status === 'failed') throw job.error || 'Video generation failed';
+			// Cancelled from the studio's queue. Without this the loop polls for ever.
+			if (job.status === 'cancelled') throw 'Video generation was cancelled.';
 		} catch (error) {
 			if (!String(error).includes('Server connection failed')) throw error;
 		}
