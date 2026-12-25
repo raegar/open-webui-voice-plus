@@ -11,6 +11,7 @@
 		pollTrackedJobs,
 		renderElapsedSeconds
 	} from '$lib/utils/videoStudio/jobTracking';
+	import { workflowModeOfVideo, type WorkflowMode } from '$lib/utils/videoStudio/videoMeta';
 	import { deleteFileById } from '$lib/apis/files';
 	import {
 		cancelVideoGenerationJob,
@@ -38,7 +39,6 @@
 		type VideoStyleId
 	} from '$lib/utils/videoStyles';
 
-	type WorkflowMode = 'text' | 'first' | 'first-last' | 'reference';
 	type FrameRole = 'first' | 'last';
 	type AspectRatio = '16:9' | '9:16' | '1:1';
 	type Megapixels = 0.2 | 0.4;
@@ -1580,14 +1580,8 @@ Write the complete revised brief now.`
 	};
 
 	const reuseVideoPrompt = (video: GeneratedVideo) => {
-		const mode: WorkflowMode =
-			video.mode === 'reference'
-				? 'reference'
-				: video.mode === 'first-last'
-					? 'first-last'
-					: video.mode === 'image'
-						? 'first'
-						: 'text';
+		// History reports the mode differently from a fresh result, so read the frame flags too.
+		const mode = workflowModeOfVideo(video);
 		selectMode(mode);
 		productionPrompt = video.prompt;
 		revisionUndo = null;
