@@ -1,0 +1,10 @@
+# sha256 of upstream's files after scripts/patch_upstream.py has run on them.
+# scripts/check_assembly.sh compares against these, so an unintended change to
+# what the patches produce is caught on the host, without a build.
+# After a deliberate change to a patch, or a move to a new base image:
+#   scripts/check_assembly.sh --write-expected
+rev 9bd84258d09eefe7bf975878fb0e31a5dadfe0f8
+e95ae7f6f605f19c125fdd3705edf398d4e79e36e5e43c0690d59be0bbc674d7  main.py
+a68472e3b49782efead2ff7a90a176b2760c403bc3e245b20fec199e36864374  config.py
+26c338fb19e0c6ed945e446300d0715b2c89f1142aa898bb60050497a7deff77  routers/pipelines.py
+32a93d1ed0a013567a448924aefcd41a948671e4c696a970dcd22bf5f3cbff15  routers/audio.py
