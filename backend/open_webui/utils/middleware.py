@@ -1640,14 +1640,6 @@ async def chat_image_generation_handler(
         # Create image(s)
         if request.app.state.config.ENABLE_IMAGE_PROMPT_GENERATION:
             try:
-                image_gen_messages = form_data["messages"]
-                log.info(f"[IMAGE_GEN_DEBUG] Sending {len(image_gen_messages)} messages to generate_image_prompt")
-                for i, msg in enumerate(image_gen_messages[-4:]):
-                    role = msg.get("role", "unknown")
-                    content = msg.get("content", "")
-                    if isinstance(content, list):
-                        content = " ".join(c.get("text", "") for c in content if c.get("type") == "text")
-                    log.info(f"[IMAGE_GEN_DEBUG] msg[-{4-i}] role={role} content={content[:200]}")
                 res = await generate_image_prompt(
                     request,
                     {
@@ -1670,7 +1662,6 @@ async def chat_image_generation_handler(
                     response = response[bracket_start:bracket_end]
                     response = json.loads(response)
                     prompt = response.get("prompt", [])
-                    log.info(f"[IMAGE_GEN_DEBUG] Final prompt sent to A1111: {prompt}")
                 except Exception as e:
                     prompt = user_message
 
@@ -3128,13 +3119,6 @@ async def background_tasks_handler(ctx):
         # PATCHED: Deferred image generation - runs after assistant response
         # is complete so generate_image_prompt has full context from both
         # the user message and the completed assistant response
-        log.warning(f"[IMAGE_GEN_DEBUG] background_tasks_handler reached, features={metadata.get('features', {})}")
-        log.warning(f"[IMAGE_GEN_DEBUG] messages count={len(messages)}, last 2 roles={[m.get('role') for m in messages[-2:]]}")
-        for i, msg in enumerate(messages[-2:]):
-            content = msg.get("content", "")
-            if isinstance(content, list):
-                content = " ".join(c.get("text", "") for c in content if c.get("type") == "text")
-            log.warning(f"[IMAGE_GEN_DEBUG] messages[-{2-i}] role={msg.get('role')} content={str(content)[:300]}")
         if (
             metadata.get("features", {}).get("image_generation")
             and not metadata.get("chat_id", "").startswith("local:")
