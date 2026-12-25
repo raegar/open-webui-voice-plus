@@ -487,7 +487,13 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 		}
 		try {
 			const additions = await Promise.all(files.map(readFrame));
-			referenceImages = [...referenceImages, ...additions];
+			// Pictures may have been added by another drop while these were being read.
+			const room = Math.max(0, 9 - referenceImages.length);
+			if (additions.length > room) {
+				toast.error('MiniMax H3 Ref2VA supports up to 9 reference images.');
+			}
+			if (room === 0) return;
+			referenceImages = [...referenceImages, ...additions.slice(0, room)];
 			markPromptForReview();
 		} catch (error) {
 			toast.error(`${error}`);
@@ -529,11 +535,15 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 		input.value = '';
 		replaceIndex = null;
 		if (!file || index === null || index >= referenceImages.length) return;
+		// Swap by the slot itself, not its position: a picture removed while the file is
+		// being read would otherwise shift a different picture into this index.
+		const target = referenceImages[index];
 		try {
 			const frame = await readFrame(file);
-			const origin = referenceImages[index]?.origin;
-			referenceImages = referenceImages.map((item, itemIndex) =>
-				itemIndex === index ? { ...frame, origin } : item
+			if (!referenceImages.includes(target)) return;
+			const origin = target.origin;
+			referenceImages = referenceImages.map((item) =>
+				item === target ? { ...frame, origin } : item
 			);
 			markPromptForReview();
 		} catch (error) {
@@ -1623,8 +1633,12 @@ Write the complete revised brief now.`
 			const link = document.createElement('a');
 			link.href = blobUrl;
 			link.download = `minimax-h3-${video.seed}.mp4`;
+			link.style.display = 'none';
+			document.body.appendChild(link);
 			link.click();
-			URL.revokeObjectURL(blobUrl);
+			link.remove();
+			// Safari can fail a download whose URL is revoked before it starts reading.
+			setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 		} catch {
 			toast.error('The video could not be downloaded.');
 		}
@@ -1655,6 +1669,13 @@ Write the complete revised brief now.`
 		} finally {
 			deletingVideoId = null;
 		}
+	};
+
+	// A picture dropped just outside a drop zone would otherwise make the browser open
+	// the file in place of the app, losing the draft and everything attached. Only file
+	// drags are cancelled, so text can still be dragged into the text boxes.
+	const ignoreStrayFileDrop = (event: DragEvent) => {
+		if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) event.preventDefault();
 	};
 
 	onMount(async () => {
@@ -1719,6 +1740,8 @@ Write the complete revised brief now.`
 <svelte:head>
 	<title>Video Studio - {$WEBUI_NAME}</title>
 </svelte:head>
+
+<svelte:window on:dragover={ignoreStrayFileDrop} on:drop={ignoreStrayFileDrop} />
 
 <div
 	class="flex h-screen max-h-[100dvh] w-full flex-col overflow-hidden transition-width duration-200 ease-in-out {$showSidebar
