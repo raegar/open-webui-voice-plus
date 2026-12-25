@@ -6,6 +6,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import { getGameMaster, planGameMasterArc, type GameMasterStatus } from '$lib/apis/gamemaster';
 	import { gameMasterPlanOpen, gameMasterVersion } from '$lib/stores';
+	import { apiErrorText } from '$lib/utils/apiError';
 	import Spoiler from './GameMasterSpoiler.svelte';
 
 	const i18n = getContext('i18n');
@@ -55,7 +56,7 @@
 		try {
 			status = await getGameMaster(localStorage.token, chatId);
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			loading = false;
 		}
@@ -71,7 +72,7 @@
 			if (pollTimer) clearTimeout(pollTimer);
 			pollTimer = setTimeout(() => void load(), POLL_MS);
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			planning = false;
 		}

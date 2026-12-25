@@ -1,4 +1,5 @@
 import { GM_API_BASE_URL } from '$lib/constants';
+import { apiErrorText } from '$lib/utils/apiError';
 
 export type GameMasterIntensity = 'light' | 'firm' | 'ruthless';
 
@@ -82,27 +83,40 @@ export type GameMasterStatus = {
 	talk: GameMasterTalk[];
 };
 
+/**
+ * One Game Master request. Whatever goes wrong, what it throws is a sentence: callers
+ * show it as it is, so it must never be an object or a parser's complaint.
+ */
 const gmRequest = async (token: string, path: string, init: RequestInit = {}) => {
-	let error: string | null = null;
-	const res = await fetch(`${GM_API_BASE_URL}${path}`, {
-		headers: {
-			Accept: 'application/json',
-			'Content-Type': 'application/json',
-			...(token && { authorization: `Bearer ${token}` })
-		},
-		...init
-	})
-		.then(async (response) => {
-			if (!response.ok) throw await response.json();
-			return response.json();
-		})
-		.catch((err) => {
-			console.error(err);
-			error = err?.detail ?? `${err}`;
-			return null;
+	let response: Response;
+	try {
+		response = await fetch(`${GM_API_BASE_URL}${path}`, {
+			headers: {
+				Accept: 'application/json',
+				'Content-Type': 'application/json',
+				...(token && { authorization: `Bearer ${token}` })
+			},
+			...init
 		});
-	if (error) throw error;
-	return res;
+	} catch (err) {
+		console.error(err);
+		throw 'Could not reach the server';
+	}
+
+	// An error page from a proxy, or the answer of a server that is restarting, is not JSON.
+	let data: unknown = null;
+	let readable = true;
+	try {
+		data = await response.json();
+	} catch {
+		readable = false;
+	}
+	if (!response.ok) {
+		console.error(data);
+		throw apiErrorText(data, `The server answered ${response.status}`);
+	}
+	if (!readable) throw 'The server sent an answer the page could not read';
+	return data as any;
 };
 
 const chatPath = (chatId: string) => `/chats/${encodeURIComponent(chatId)}`;

@@ -6,6 +6,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import { getGameMasterJournal, type GameMasterEntry } from '$lib/apis/gamemaster';
 	import { gameMasterTranscript } from '$lib/stores';
+	import { apiErrorText } from '$lib/utils/apiError';
 	import { messageSnippet } from '$lib/utils/gameMaster';
 
 	const i18n = getContext('i18n');
@@ -47,7 +48,7 @@
 			// The API returns newest first; the transcript reads as a story, oldest first.
 			entries = (await getGameMasterJournal(localStorage.token, id, 300)).reverse();
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			loading = false;
 		}

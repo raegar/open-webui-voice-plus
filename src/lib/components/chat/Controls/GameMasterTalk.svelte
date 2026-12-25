@@ -8,6 +8,7 @@
 		type GameMasterTalk
 	} from '$lib/apis/gamemaster';
 	import { gameMasterTalkRequest } from '$lib/stores';
+	import { apiErrorText } from '$lib/utils/apiError';
 
 	const i18n = getContext('i18n');
 
@@ -36,7 +37,7 @@
 			const result = await talkToGameMaster(localStorage.token, chatId, message);
 			onStatus(result.status);
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 			// Give the words back rather than losing them.
 			if (!draft) draft = message;
 		} finally {

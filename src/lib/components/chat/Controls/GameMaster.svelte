@@ -29,6 +29,7 @@
 		pendingGameMaster,
 		user
 	} from '$lib/stores';
+	import { apiErrorText } from '$lib/utils/apiError';
 	import { isDrawing, milestoneProgress } from '$lib/utils/gameMaster';
 	import GameMasterCast from './GameMasterCast.svelte';
 	import GameMasterTalk from './GameMasterTalk.svelte';
@@ -157,7 +158,7 @@
 			status = await updateGameMaster(localStorage.token, chatId, changes);
 			schedulePoll();
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 			await refresh();
 		} finally {
 			saving = false;
@@ -177,7 +178,7 @@
 			status = await consultGameMaster(localStorage.token, chatId);
 			schedulePoll();
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			consulting = false;
 		}
@@ -190,7 +191,7 @@
 			status = await rerollGameMaster(localStorage.token, chatId);
 			schedulePoll();
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			rerolling = false;
 		}

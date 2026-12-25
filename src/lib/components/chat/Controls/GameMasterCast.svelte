@@ -10,6 +10,7 @@
 		type GameMasterStatus
 	} from '$lib/apis/gamemaster';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
+	import { apiErrorText } from '$lib/utils/apiError';
 	import { excludeAttachedNpcs } from '$lib/utils/sceneCast';
 
 	const i18n = getContext('i18n');
@@ -54,7 +55,7 @@
 			redrawing = '';
 			direction = '';
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			drawing = '';
 		}
@@ -90,7 +91,7 @@
 			onStatus(await uploadNpcPortrait(localStorage.token, chatId, npc.id, uploaded.id));
 			redrawing = '';
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			uploading = '';
 		}
