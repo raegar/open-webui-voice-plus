@@ -19,7 +19,7 @@ from typing import Literal, Optional
 from uuid import uuid4
 
 from open_webui.internal.db import Base, engine, get_db
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -126,6 +126,12 @@ class VideoCharacterModel(BaseModel):
     updated_at: int
 
 
+def _strip_name(value):
+    """Trim before the length check, so a name of only spaces is refused rather
+    than stored empty."""
+    return value.strip() if isinstance(value, str) else value
+
+
 class VideoCharacterForm(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=4000)
@@ -135,6 +141,8 @@ class VideoCharacterForm(BaseModel):
     applies_to_id: str = ""
     private: bool = False
     archived: bool = False
+
+    _tidy_name = field_validator("name", mode="before")(_strip_name)
 
 
 class VideoCharacterUpdateForm(BaseModel):
@@ -146,6 +154,8 @@ class VideoCharacterUpdateForm(BaseModel):
     applies_to_id: Optional[str] = None
     private: Optional[bool] = None
     archived: Optional[bool] = None
+
+    _tidy_name = field_validator("name", mode="before")(_strip_name)
 
 
 def _to_model(row: VideoCharacter) -> VideoCharacterModel:
@@ -278,7 +288,12 @@ class VideoCharactersTable:
             models = []
             for link in links:
                 row = rows.get(link.character_id)
-                if row is None:
+                # An outfit is worn, never attached. An attached entry whose kind
+                # was switched to outfit keeps its link, so that switching back
+                # (the kind menu saves on change) restores it with its state, but
+                # it is not in the chat's cast meanwhile. The start-up migration
+                # removes such links.
+                if row is None or row.kind == "outfit":
                     continue
                 model = _to_model(row)
                 model.state = link.state or ""

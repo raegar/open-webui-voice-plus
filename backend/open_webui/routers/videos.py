@@ -635,9 +635,18 @@ async def update_video_character(
     user=Depends(get_verified_user),
 ):
     _check_video_access(request, user)
+    existing = VideoCharacters.get_by_id(user.id, character_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Character not found")
+    # Only files this request adds are checked. A picture already on the entry
+    # whose file has since been deleted would otherwise fail every edit that
+    # still lists it, including the one that removes a second dead picture.
     if form_data.image_file_ids is not None:
-        _verify_owns_files(user, form_data.image_file_ids)
-    if form_data.voice_file_id:
+        _verify_owns_files(
+            user,
+            [i for i in form_data.image_file_ids if i not in existing.image_file_ids],
+        )
+    if form_data.voice_file_id and form_data.voice_file_id != existing.voice_file_id:
         _verify_owns_files(user, [form_data.voice_file_id])
     if form_data.applies_to_id:
         if form_data.applies_to_id == character_id:

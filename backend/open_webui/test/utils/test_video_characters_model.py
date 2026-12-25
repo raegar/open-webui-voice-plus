@@ -235,6 +235,31 @@ def test_an_entry_that_is_no_longer_an_outfit_is_no_longer_worn(user_id, chat_id
     assert VideoCharacters.get_for_chat(user_id, chat_id)[0].outfit.id == coat.id
 
 
+def test_an_attached_entry_switched_to_outfit_leaves_the_cast_until_switched_back(
+    user_id, chat_id
+):
+    """It could not be detached (the picker lists no outfits), yet it counted
+    against the chat's picture budget and went to scene video with no wearer."""
+    alex, sam = add(user_id, "Alex"), add(user_id, "Sam")
+    VideoCharacters.attach(user_id, chat_id, alex.id)
+    VideoCharacters.attach(user_id, chat_id, sam.id)
+    VideoCharacters.set_state(user_id, chat_id, alex.id, "a red coat")
+    VideoCharacters.update(user_id, alex.id, VideoCharacterUpdateForm(kind="outfit"))
+    assert names(VideoCharacters.get_for_chat(user_id, chat_id)) == ["Sam"]
+    # Nothing was thrown away: a mis-click on the kind menu is undone by clicking back.
+    VideoCharacters.update(user_id, alex.id, VideoCharacterUpdateForm(kind="character"))
+    cast = VideoCharacters.get_for_chat(user_id, chat_id)
+    assert names(cast) == ["Alex", "Sam"]
+    assert cast[0].state == "a red coat"
+
+
+def test_a_location_is_attached_like_a_character(user_id, chat_id):
+    harbour = add(user_id, "The harbour", kind="location")
+    VideoCharacters.attach(user_id, chat_id, harbour.id)
+    (attached,) = VideoCharacters.get_for_chat(user_id, chat_id)
+    assert (attached.name, attached.kind) == ("The harbour", "location")
+
+
 # --- deleting ----------------------------------------------------------------------
 
 
@@ -429,3 +454,19 @@ def test_the_forms_accept_what_the_page_sends():
             VideoCharacterForm(**bad)
     with pytest.raises(ValidationError):
         VideoCharacterUpdateForm(name="")
+
+
+def test_a_name_is_trimmed_before_it_is_checked():
+    assert VideoCharacterForm(name="  Alex ").name == "Alex"
+    assert VideoCharacterUpdateForm(name="\tSam\n").name == "Sam"
+    assert VideoCharacterForm(name=" " + "x" * 200 + " ").name == "x" * 200
+    # Only spaces used to pass the length check and be stored as an empty name.
+    for blank in ("   ", "\t\n", ""):
+        with pytest.raises(ValidationError):
+            VideoCharacterForm(name=blank)
+        with pytest.raises(ValidationError):
+            VideoCharacterUpdateForm(name=blank)
+    # Leaving the name out of an update is still fine, and other types still fail.
+    assert VideoCharacterUpdateForm(description="x").name is None
+    with pytest.raises(ValidationError):
+        VideoCharacterForm(name=7)
