@@ -165,7 +165,16 @@
 	// ── Audio / recording (structure preserved, threshold logic replaced) ───
 	const MIN_DECIBELS = -55;
 
-	const transcribeHandler = async (audioBlob, mimeType = 'audio/webm') => {
+	// A short line in the status text, used when what was recorded is not sent.
+	let notice = '';
+	let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+	const showNotice = (text: string) => {
+		notice = text;
+		if (noticeTimer) clearTimeout(noticeTimer);
+		noticeTimer = setTimeout(() => { notice = ''; noticeTimer = null; }, 2500);
+	};
+
+	const transcribeHandler = async (audioBlob, mimeType = 'audio/webm', screenshot = null) => {
 		await tick();
 		const ext = mimeType.split('/')[1]?.split(';')[0] || 'webm';
 		const file = blobToFile(audioBlob, `recording.${ext}`);
@@ -177,7 +186,17 @@
 			// Whisper turns noise into stock phrases and number runs; those are not sent.
 			const reason = res.text === '' ? 'empty' : hallucinationReason(res.text);
 			if (reason === null) {
+				// The camera frame is attached only now, so an utterance that is not sent
+				// does not leave a picture behind in the chat input.
+				if (screenshot) {
+					files = [{ type: 'image', url: screenshot }];
+					await tick();
+				}
 				await submitPrompt(res.text, { _raw: true });
+			} else {
+				// Without this the screen just returned to "Listening..." and the
+				// speaker could not tell being filtered from not being heard.
+				showNotice($i18n.t("Didn't catch that"));
 			}
 		}
 	};
@@ -193,9 +212,7 @@
 			if (confirmed) {
 				loading = true;
 				emoji = null;
-				if (cameraStream) {
-					files = [{ type: 'image', url: takeScreenshot() }];
-				}
+				const screenshot = cameraStream ? takeScreenshot() : null;
 				const mimeType = _mimeType || 'audio/webm';
 				const audioBlob = new Blob(_audioChunks, { type: mimeType });
 				console.log('[recording]', { chunks: _audioChunks.length, bytes: audioBlob.size, mimeType });
@@ -204,7 +221,7 @@
 					// had stopped. Don't upload it; the next startRecording gets a fresh stream.
 					toast.error('No audio was captured. Check the microphone and try again.');
 				} else {
-					await transcribeHandler(audioBlob, mimeType);
+					await transcribeHandler(audioBlob, mimeType, screenshot);
 				}
 				confirmed = false;
 				loading = false;
@@ -739,6 +756,7 @@
 		document.removeEventListener('visibilitychange', onVisibilityChange);
 		try { wakeLock?.release().catch(() => {}); } catch (err) {}
 		wakeLock = null;
+		if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; }
 		window.removeEventListener('keydown', onPttKeyDown);
 		window.removeEventListener('keyup', onPttKeyUp);
 		analyserGeneration++;
@@ -782,7 +800,7 @@
 			{:else if pushToTalk && assistantSpeaking}
 				Hold to talk, or tap to interrupt
 			{:else if pushToTalk}
-				Hold the button to talk
+				{notice || 'Hold the button to talk'}
 			{:else if isCalibrating}
 				Calibrating…
 			{:else if loading}
@@ -792,7 +810,7 @@
 			{:else if isMuted}
 				Muted — tap to unmute
 			{:else}
-				{$i18n.t('Listening...')}
+				{notice || $i18n.t('Listening...')}
 			{/if}
 		</button>
 
