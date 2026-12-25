@@ -58,6 +58,23 @@ export const removeAudioClaims = (text: string, dropped: (audio: number) => bool
 		)
 		.join('\n');
 
+export const SILENT_SHOT_NOTE =
+	'No character speaks in this shot. There is no dialogue and no voice-over: all voices are silent, and the audio contains only ambience and physical sounds.';
+
+/**
+ * For a brief with no spoken lines. Leaving the recordings out is not enough on its
+ * own: H3 always generates an audio track, and the drafted brief still asserts
+ * "Their speaking voice is <Audio N>" because that phrasing comes from the cast
+ * block the studio injects. Left in, the model invents speech to satisfy a claim
+ * nothing else fulfils. So the claims are taken out and the brief says plainly that
+ * nobody speaks. Safe to apply to a brief it has already been applied to, which is
+ * what "Use prompt" on a silent clip from an earlier visit hands back.
+ */
+export const silenceProductionPrompt = (text: string): string => {
+	const stripped = removeAudioClaims(text, () => true).trim();
+	return stripped.endsWith(SILENT_SHOT_NOTE) ? stripped : `${stripped}\n\n${SILENT_SHOT_NOTE}`;
+};
+
 const subjectDefinitions = (brief: string) => {
 	const start = brief.search(/subject_definitions\s*:/i);
 	if (start < 0) return '';

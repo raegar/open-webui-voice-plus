@@ -5,7 +5,7 @@
 
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 	import { excludeAttachedNpcs } from '$lib/utils/sceneCast';
-	import { pruneUnspokenVoices } from '$lib/utils/voiceCasting';
+	import { pruneUnspokenVoices, silenceProductionPrompt } from '$lib/utils/voiceCasting';
 	import {
 		parseTrackedJobs,
 		pollTrackedJobs,
@@ -334,23 +334,6 @@ This is far too short to tell the whole scene, so do not try. Edit the creative 
 		timestamp
 			? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 			: '';
-
-	// Dropping the audio is not enough on its own. H3 always generates an audio track,
-	// and the drafted brief still asserts "Their speaking voice is <Audio N>" because
-	// that phrasing comes from the cast block we inject. Left in, the model invents
-	// speech to satisfy a claim nothing else fulfils. So strip the claims and say
-	// plainly that nobody speaks.
-	const silenceProductionPrompt = (text: string) =>
-		`${text
-			.split('\n')
-			.map((line) =>
-				line
-					.split('.')
-					.filter((sentence) => !/<Audio\s*\d+>/i.test(sentence))
-					.join('.')
-			)
-			.join('\n')
-			.trim()}\n\nNo character speaks in this shot. There is no dialogue and no voice-over: all voices are silent, and the audio contains only ambience and physical sounds.`;
 
 	$: voicesWithoutDialogue =
 		sceneVoices.length > 0 &&
@@ -2360,6 +2343,12 @@ Write the complete revised brief now.`
 						readonly={revising}
 						on:input={markPromptForReview}
 					></textarea>
+					{#if productionPrompt.trim() && !promptHasDialogue(productionPrompt)}
+						<p class="mt-2 text-xs text-gray-500">
+							No spoken lines in <code>&lt;d&gt;...&lt;/d&gt;</code> tags, so this brief is sent with
+							a closing note that nobody speaks.
+						</p>
+					{/if}
 					{#if promptLooks.length || promptSpokenWords > promptSpeechBudget}
 						<ul
 							class="mt-3 list-disc space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 pl-7 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"

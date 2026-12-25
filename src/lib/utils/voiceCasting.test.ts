@@ -5,6 +5,8 @@ import {
 	dialogueSpeakers,
 	pruneUnspokenVoices,
 	removeAudioClaims,
+	silenceProductionPrompt,
+	SILENT_SHOT_NOTE,
 	splitSentences
 } from './voiceCasting';
 
@@ -216,5 +218,38 @@ detailed_description:
 		const text =
 			'[0s-3s] A woman walks at 1.5 m/s. She says "Hello there." Rain falls.\n[3s-5s] She stops.';
 		expect(removeAudioClaims(text, () => true)).toBe(text);
+	});
+});
+
+describe('marking a brief with no spoken lines as silent', () => {
+	it('adds the note to a brief with no recording claims and changes nothing else', () => {
+		const text =
+			'[0s-3s] A woman walks at 1.5 m/s. She says "Hello there." Rain falls.\n[3s-5s] She stops.';
+		expect(silenceProductionPrompt(`  ${text}\n`)).toBe(`${text}\n\n${SILENT_SHOT_NOTE}`);
+	});
+
+	it('adds the note once, however often it is applied', () => {
+		const text = `[Shot 1] She nods.\n- <Subject 1>: A woman. <Picture 1>. Their speaking voice is <Audio 1>.`;
+		const once = silenceProductionPrompt(text);
+		expect(once).toBe(
+			`[Shot 1] She nods.\n- <Subject 1>: A woman. <Picture 1>.\n\n${SILENT_SHOT_NOTE}`
+		);
+		expect(silenceProductionPrompt(once)).toBe(once);
+	});
+
+	it('keeps the shot marker and timestamp of a sentence that names a recording', () => {
+		expect(
+			silenceProductionPrompt(
+				'[Shot 2] At 00:06.000 <Subject 1>, whose voice is <Audio 1>, nods slowly. She waits.'
+			)
+		).toBe(
+			`[Shot 2] At 00:06.000 <Subject 1>, whose voice is, nods slowly. She waits.\n\n${SILENT_SHOT_NOTE}`
+		);
+	});
+
+	it('keeps the wording of the note sent to the video model', () => {
+		expect(SILENT_SHOT_NOTE).toBe(
+			'No character speaks in this shot. There is no dialogue and no voice-over: all voices are silent, and the audio contains only ambience and physical sounds.'
+		);
 	});
 });
