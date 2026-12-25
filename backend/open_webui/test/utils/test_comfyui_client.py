@@ -246,3 +246,59 @@ def test_a_portrait_survives_a_comfyui_that_cannot_free_its_memory():
     data, filename, content_type = asyncio.run(generate_portrait(client, "a portrait", 1))
     assert (data, filename, content_type) == (b"png", "portrait.png", "image/png")
     assert len(free_calls) == 2
+
+
+def queued_then(history_entry):
+    """A ComfyUI that accepts the prompt and answers every progress check the same."""
+
+    def handler(method, url, kwargs):
+        if url.endswith("/prompt"):
+            return FakeResponse({"prompt_id": "p"})
+        if "/history/" in url:
+            return FakeResponse({"p": history_entry} if history_entry is not None else {})
+        raise AssertionError(url)
+
+    return handler
+
+
+def test_a_node_that_fails_reports_comfyuis_own_message():
+    entry = {
+        "outputs": {},
+        "status": {
+            "status_str": "error",
+            "completed": False,
+            "messages": [
+                ["execution_start", {"prompt_id": "p"}],
+                [
+                    "execution_error",
+                    {
+                        "node_type": "VAEDecode",
+                        "exception_message": "Allocation on device would exceed allowed memory.",
+                    },
+                ],
+            ],
+        },
+    }
+    client, session = make_client(queued_then(entry))
+    with pytest.raises(ComfyUIVideoError) as raised:
+        generate(client)
+    assert str(raised.value) == "Allocation on device would exceed allowed memory."
+    # It failed on the first check, and nothing was downloaded.
+    assert [path for _, path in session.paths()] == ["/prompt", "/history/p"]
+
+
+def test_a_failed_node_without_a_message_names_the_node():
+    entry = {
+        "outputs": {},
+        "status": {"messages": [["execution_error", {"node_type": "SaveVideo"}]]},
+    }
+    client, _ = make_client(queued_then(entry))
+    with pytest.raises(ComfyUIVideoError, match="^SaveVideo$"):
+        generate(client)
+
+
+def test_a_render_that_outlasts_the_timeout_says_so():
+    client, _ = make_client(queued_then(None), timeout=0)
+    with pytest.raises(ComfyUIVideoError) as raised:
+        generate(client)
+    assert "did not finish within 0 seconds" in str(raised.value)

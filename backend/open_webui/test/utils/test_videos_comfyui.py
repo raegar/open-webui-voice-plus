@@ -228,15 +228,24 @@ def test_reference_workflow_wires_voice_references():
         ["voice-1.wav", "voice-2.mp3"],
     )
     node = workflow["136"]["inputs"]
-    assert node["ref_images.ref_image_0"] == ["200", 0] or node["ref_images.ref_image_0"][1] == 0
-    assert node["ref_audios.ref_audio_0"][1] == 0
-    assert node["ref_audios.ref_audio_1"][1] == 0
+    assert node["ref_images.ref_image_0"] == ["ref-image-0", 0]
+    assert node["ref_images.ref_image_1"] == ["ref-image-1", 0]
+    # Each recording on its own key, in order: swapping them would swap the voices.
+    assert node["ref_audios.ref_audio_0"] == ["200", 0]
+    assert node["ref_audios.ref_audio_1"] == ["201", 0]
+    assert [k for k in node if k.startswith("ref_audios.")] == [
+        "ref_audios.ref_audio_0",
+        "ref_audios.ref_audio_1",
+    ]
+    assert workflow["200"]["class_type"] == "LoadAudio"
+    assert workflow["201"]["class_type"] == "LoadAudio"
+    assert workflow["200"]["inputs"]["audio"] == "voice-1.wav"
+    assert workflow["201"]["inputs"]["audio"] == "voice-2.mp3"
 
     audio_nodes = [
         n for n in workflow.values() if n.get("class_type") == "LoadAudio"
     ]
     assert len(audio_nodes) == 2
-    assert {n["inputs"]["audio"] for n in audio_nodes} == {"voice-1.wav", "voice-2.mp3"}
 
 
 def test_reference_workflow_rejects_too_many_voices():
