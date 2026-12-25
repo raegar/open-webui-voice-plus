@@ -30,6 +30,13 @@ export const markAudioElementLocked = (el: HTMLAudioElement | null | undefined) 
 	if (el) delete el.dataset.unlocked;
 };
 
+// A blob: URL keeps its audio in memory until it is revoked or the page unloads. The
+// queue is the only holder of the URLs it is given and never plays one twice, so it
+// lets each go once the element has moved off it. Other kinds of URL are left alone.
+const revokeBlobUrl = (url) => {
+	if (typeof url === 'string' && url.startsWith('blob:')) URL.revokeObjectURL(url);
+};
+
 export class AudioQueue {
 	constructor(audioElement) {
 		this.audio = audioElement;
@@ -90,23 +97,29 @@ export class AudioQueue {
 	}
 
 	next() {
+		const previous = this.current;
 		this.current = this.queue.shift();
 		if (this.current) {
 			this.audio.src = this.current;
 			this._play();
 			console.log('Playing audio URL:', this.current);
+			if (previous !== this.current) revokeBlobUrl(previous);
 		} else {
 			this.stop();
+			// stop() no longer knows the URL that just finished.
+			revokeBlobUrl(previous);
 			if (this.onStopped) this.onStopped({ event: 'empty-queue', id: this.id });
 		}
 	}
 
 	stop() {
+		const held = [this.current, ...this.queue];
 		this.audio.pause();
 		this.audio.currentTime = 0;
 		this.audio.src = '';
 		this.queue = [];
 		this.current = null;
+		held.forEach(revokeBlobUrl);
 		if (this.onStopped) this.onStopped({ event: 'stop', id: this.id });
 	}
 
