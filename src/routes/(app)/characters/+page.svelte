@@ -53,7 +53,17 @@
 	// than as a character that then has to be switched over.
 	let newKind: (typeof KINDS)[number]['value'] = 'character';
 	let creating = false;
-	let busyId: string | null = null;
+	// Cards with a save, a generation or an image description under way. Sets, so one
+	// card finishing does not clear another card's state.
+	let busy = new Set<string>();
+	let generating = new Set<string>();
+	let describing = new Set<string>();
+	const withId = (set: Set<string>, id: string) => new Set(set).add(id);
+	const withoutId = (set: Set<string>, id: string) => {
+		const next = new Set(set);
+		next.delete(id);
+		return next;
+	};
 	let fileInput: HTMLInputElement;
 	let uploadTargetId: string | null = null;
 	let voiceInput: HTMLInputElement;
@@ -66,11 +76,8 @@
 	let visionModelId = '';
 	let lastPersistedVisionModel = '';
 	let savingModelPreference = false;
-	// Which card is being described from its reference images.
-	let visionFor: string | null = null;
-	// The short brief each card expands from, and which card is mid-generation.
+	// The short brief each card expands from.
 	let seedPrompts: Record<string, string> = {};
-	let generatingFor: string | null = null;
 	// What a description was before the last generation, so it can be put back.
 	let previousDescriptions: Record<string, string> = {};
 	// Which control made that change, so Undo shows beside it rather than twice.
@@ -184,6 +191,8 @@
 	const addCharacter = async () => {
 		const name = newName.trim();
 		if (!name) return;
+		// The button is disabled while adding, but Enter in the name box is not.
+		if (creating) return;
 		creating = true;
 		try {
 			const created = await createVideoCharacter(localStorage.token, {
@@ -223,7 +232,7 @@
 	// The copy points at the same uploaded files as the original. Deleting either
 	// character leaves those files in place, so the two never invalidate each other.
 	const duplicateCharacter = async (character: VideoCharacter) => {
-		busyId = character.id;
+		busy = withId(busy, character.id);
 		try {
 			const created = await createVideoCharacter(localStorage.token, {
 				name: copyName(character.name),
@@ -238,7 +247,7 @@
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
-			busyId = null;
+			busy = withoutId(busy, character.id);
 		}
 	};
 
@@ -250,19 +259,19 @@
 			private?: boolean;
 		}
 	) => {
-		busyId = character.id;
+		busy = withId(busy, character.id);
 		try {
 			const updated = await updateVideoCharacter(localStorage.token, character.id, patch);
 			characters = characters.map((c) => (c.id === updated.id ? updated : c));
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
-			busyId = null;
+			busy = withoutId(busy, character.id);
 		}
 	};
 
 	const setArchived = async (character: VideoCharacter, archived: boolean) => {
-		busyId = character.id;
+		busy = withId(busy, character.id);
 		try {
 			const updated = await updateVideoCharacter(localStorage.token, character.id, { archived });
 			characters = characters.map((c) => (c.id === updated.id ? updated : c));
@@ -274,7 +283,7 @@
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
-			busyId = null;
+			busy = withoutId(busy, character.id);
 		}
 	};
 
@@ -381,7 +390,17 @@ Rules:
 			.replace(/^#+\s*/gm, '')
 			.trim();
 
+	// The description as it stands now: what is typed and unsaved, else what is saved.
+	// Read at the moment a generation lands, so text typed while it ran can be undone to.
+	const liveDescription = (character: VideoCharacter) =>
+		descriptionDrafts[character.id] ??
+		characters.find((c) => c.id === character.id)?.description ??
+		character.description;
+
 	const describeCharacter = async (character: VideoCharacter) => {
+		// One generation per card at a time: a second Enter would pay for a second
+		// completion and save both.
+		if (generating.has(character.id) || describing.has(character.id)) return;
 		const seed = (seedPrompts[character.id] ?? '').trim();
 		if (!seed) {
 			toast.error('Write a short brief first.');
@@ -391,7 +410,7 @@ Rules:
 			toast.error('Choose a description model first.');
 			return;
 		}
-		generatingFor = character.id;
+		generating = withId(generating, character.id);
 		try {
 			const kind = character.kind ?? 'character';
 			const response = await generateOpenAIChatCompletion(localStorage.token, {
@@ -415,7 +434,7 @@ Rules:
 			undoSource = { ...undoSource, [character.id]: 'brief' };
 			previousDescriptions = {
 				...previousDescriptions,
-				[character.id]: descriptionDrafts[character.id] ?? character.description
+				[character.id]: liveDescription(character)
 			};
 			descriptionDrafts = { ...descriptionDrafts, [character.id]: text };
 			await saveField(character, { description: text });
@@ -423,7 +442,7 @@ Rules:
 		} catch (error) {
 			toast.error(`The description could not be generated: ${error}`);
 		} finally {
-			generatingFor = null;
+			generating = withoutId(generating, character.id);
 		}
 	};
 
@@ -523,6 +542,7 @@ ${VISION_RULES}`
 	};
 
 	const describeFromImages = async (character: VideoCharacter) => {
+		if (generating.has(character.id) || describing.has(character.id)) return;
 		if (character.image_file_ids.length === 0) {
 			toast.error('Add a reference image first.');
 			return;
@@ -547,7 +567,7 @@ ${VISION_RULES}`
 			return;
 		}
 
-		visionFor = character.id;
+		describing = withId(describing, character.id);
 		try {
 			const images = await Promise.all(character.image_file_ids.map(loadImageDataUrl));
 			const response = await generateOpenAIChatCompletion(localStorage.token, {
@@ -579,14 +599,17 @@ ${VISION_RULES}`
 				.slice(0, budget);
 			const text = kind === 'outfit' ? visual : joinAppearance(before, visual, after);
 			undoSource = { ...undoSource, [character.id]: 'images' };
-			previousDescriptions = { ...previousDescriptions, [character.id]: current };
+			previousDescriptions = {
+				...previousDescriptions,
+				[character.id]: liveDescription(character)
+			};
 			descriptionDrafts = { ...descriptionDrafts, [character.id]: text };
 			await saveField(character, { description: text });
 			toast.success(`Appearance described from ${character.name}'s images.`);
 		} catch (error) {
 			toast.error(`The images could not be described: ${error}`);
 		} finally {
-			visionFor = null;
+			describing = withoutId(describing, character.id);
 		}
 	};
 
@@ -624,7 +647,7 @@ ${VISION_RULES}`
 		const character = pendingDeletion;
 		pendingDeletion = null;
 		if (!character) return;
-		busyId = character.id;
+		busy = withId(busy, character.id);
 		try {
 			await deleteVideoCharacter(localStorage.token, character.id);
 			characters = characters.filter((c) => c.id !== character.id);
@@ -632,7 +655,7 @@ ${VISION_RULES}`
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
-			busyId = null;
+			busy = withoutId(busy, character.id);
 		}
 	};
 
@@ -658,7 +681,7 @@ ${VISION_RULES}`
 			return;
 		}
 
-		busyId = character.id;
+		busy = withId(busy, character.id);
 		try {
 			// Reference media is only handed to ComfyUI, so it is not sent through file processing.
 			const uploaded = await uploadFile(localStorage.token, file, null, false);
@@ -670,7 +693,7 @@ ${VISION_RULES}`
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
-			busyId = null;
+			busy = withoutId(busy, character.id);
 		}
 	};
 
@@ -699,7 +722,7 @@ ${VISION_RULES}`
 			return;
 		}
 
-		busyId = character.id;
+		busy = withId(busy, character.id);
 		try {
 			// Reference media is only handed to ComfyUI, so it is not transcribed or indexed.
 			const uploaded = await uploadFile(localStorage.token, file, null, false);
@@ -711,12 +734,12 @@ ${VISION_RULES}`
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
-			busyId = null;
+			busy = withoutId(busy, character.id);
 		}
 	};
 
 	const removeVoice = async (character: VideoCharacter) => {
-		busyId = character.id;
+		busy = withId(busy, character.id);
 		try {
 			const updated = await updateVideoCharacter(localStorage.token, character.id, {
 				voice_file_id: ''
@@ -725,12 +748,12 @@ ${VISION_RULES}`
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
-			busyId = null;
+			busy = withoutId(busy, character.id);
 		}
 	};
 
 	const removeImage = async (character: VideoCharacter, fileId: string) => {
-		busyId = character.id;
+		busy = withId(busy, character.id);
 		try {
 			const updated = await updateVideoCharacter(localStorage.token, character.id, {
 				image_file_ids: character.image_file_ids.filter((id) => id !== fileId)
@@ -739,7 +762,7 @@ ${VISION_RULES}`
 		} catch (error) {
 			toast.error(`${error}`);
 		} finally {
-			busyId = null;
+			busy = withoutId(busy, character.id);
 		}
 	};
 
@@ -835,7 +858,7 @@ ${VISION_RULES}`
 							class="min-w-0 flex-1 basis-48 rounded-xl border border-gray-200 bg-transparent px-3 py-2 text-sm outline-none focus:border-gray-500 dark:border-gray-700"
 							placeholder={`New ${newKindLabel.toLowerCase()} name`}
 							bind:value={newName}
-							on:keydown={(e) => e.key === 'Enter' && addCharacter()}
+							on:keydown={(e) => e.key === 'Enter' && !e.repeat && !e.isComposing && addCharacter()}
 						/>
 						<button
 							class="rounded-xl bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-40 dark:bg-white dark:text-black"
@@ -979,17 +1002,17 @@ ${VISION_RULES}`
 										value={character.name}
 										on:blur={(e) => saveField(character, { name: e.currentTarget.value })}
 									/>
-									{#if busyId === character.id}
+									{#if busy.has(character.id)}
 										<Spinner className="size-4" />
 									{/if}
 									<button
 										class="shrink-0 text-xs text-gray-500 hover:underline disabled:opacity-40 disabled:no-underline"
-										disabled={busyId === character.id}
+										disabled={busy.has(character.id)}
 										on:click={() => duplicateCharacter(character)}>Duplicate</button
 									>
 									<button
 										class="shrink-0 text-xs text-gray-500 hover:underline disabled:opacity-40 disabled:no-underline"
-										disabled={busyId === character.id}
+										disabled={busy.has(character.id)}
 										title={character.archived
 											? 'Put back in the library and the chat pickers'
 											: 'Hide from the library and the chat pickers; chats already using it are unaffected'}
@@ -1020,7 +1043,7 @@ ${VISION_RULES}`
 											type="checkbox"
 											class="size-3.5 accent-gray-700"
 											checked={character.private}
-											disabled={busyId === character.id}
+											disabled={busy.has(character.id)}
 											on:change={(e) => saveMeta(character, { private: e.currentTarget.checked })}
 										/>
 										Private
@@ -1064,17 +1087,21 @@ ${VISION_RULES}`
 											placeholder={seedPlaceholder(character.kind ?? 'character')}
 											value={seedPrompts[character.id] ?? ''}
 											on:input={(e) => (seedPrompts[character.id] = e.currentTarget.value)}
-											on:keydown={(e) => e.key === 'Enter' && describeCharacter(character)}
+											on:keydown={(e) =>
+												e.key === 'Enter' &&
+												!e.repeat &&
+												!e.isComposing &&
+												describeCharacter(character)}
 										/>
 										<button
 											class="shrink-0 rounded-lg bg-black px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40 dark:bg-white dark:text-black"
-											disabled={generatingFor === character.id ||
-												visionFor === character.id ||
+											disabled={generating.has(character.id) ||
+												describing.has(character.id) ||
 												!(seedPrompts[character.id] ?? '').trim() ||
 												!descriptionModelId}
 											on:click={() => describeCharacter(character)}
 										>
-											{generatingFor === character.id ? 'Writing...' : 'Generate'}
+											{generating.has(character.id) ? 'Writing...' : 'Generate'}
 										</button>
 									</div>
 									<div class="mt-1 flex items-center gap-2 text-[11px] text-gray-500">
@@ -1119,13 +1146,13 @@ ${VISION_RULES}`
 									<div class="mt-2 flex flex-wrap items-center gap-2">
 										<button
 											class="shrink-0 rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium hover:border-gray-500 disabled:opacity-40 dark:border-gray-700"
-											disabled={visionFor === character.id ||
-												generatingFor === character.id ||
-												busyId === character.id ||
+											disabled={describing.has(character.id) ||
+												generating.has(character.id) ||
+												busy.has(character.id) ||
 												!visionModelId}
 											on:click={() => describeFromImages(character)}
 										>
-											{visionFor === character.id ? 'Looking...' : 'Describe from images'}
+											{describing.has(character.id) ? 'Looking...' : 'Describe from images'}
 										</button>
 										<span class="min-w-0 flex-1 text-[11px] text-gray-500">
 											{(character.kind ?? 'character') === 'outfit'
