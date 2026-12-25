@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { workflowModeOfVideo } from './videoMeta';
+import { sceneReferencesInUse, workflowModeOfVideo, type WorkflowMode } from './videoMeta';
 
 describe('the studio mode of a stored clip', () => {
 	it('reads the mode a finished job reports', () => {
@@ -35,5 +35,26 @@ describe('the studio mode of a stored clip', () => {
 
 	it('treats a clip with nothing recorded as text', () => {
 		expect(workflowModeOfVideo({})).toBe('text');
+	});
+});
+
+describe('the scene references that apply in a mode', () => {
+	const sheet = 'CAST\nAlex — <Picture 1>. Their speaking voice is <Audio 1>. A tall woman.';
+	const voices = ['voice-alex'];
+
+	it('passes the sheet and recordings through untouched in reference mode', () => {
+		const inUse = sceneReferencesInUse('reference', sheet, voices);
+		expect(inUse.sheet).toBe(sheet);
+		expect(inUse.voices).toBe(voices);
+	});
+
+	it('uses neither in a mode that sends no pictures or audio', () => {
+		for (const mode of ['text', 'first', 'first-last'] as WorkflowMode[]) {
+			expect(sceneReferencesInUse(mode, sheet, voices)).toEqual({ sheet: null, voices: [] });
+		}
+	});
+
+	it('has nothing to use when no scene was handed over', () => {
+		expect(sceneReferencesInUse('reference', null, [])).toEqual({ sheet: null, voices: [] });
 	});
 });

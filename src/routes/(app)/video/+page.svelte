@@ -14,7 +14,11 @@
 	import { createJobId } from '$lib/utils/videoStudio/jobId';
 	import { modelToPersist } from '$lib/utils/videoStudio/promptModel';
 	import { createSentBriefs } from '$lib/utils/videoStudio/sentBriefs';
-	import { workflowModeOfVideo, type WorkflowMode } from '$lib/utils/videoStudio/videoMeta';
+	import {
+		sceneReferencesInUse,
+		workflowModeOfVideo,
+		type WorkflowMode
+	} from '$lib/utils/videoStudio/videoMeta';
 	import { deleteFileById } from '$lib/apis/files';
 	import {
 		cancelVideoGenerationJob,
@@ -340,8 +344,16 @@ This is far too short to tell the whole scene, so do not try. Edit the creative 
 			? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 			: '';
 
+	// A scene's cast sheet and recordings belong to reference mode, the only mode that
+	// sends pictures and audio. They stay in memory through a continuation or a switch
+	// to another mode, so that going back to Reference restores the scene, but outside
+	// reference mode they are neither sent to the drafting model nor acted on.
+	$: referencesInUse = sceneReferencesInUse(workflowMode, sceneCharacters, sceneVoices);
+	$: sheetInUse = referencesInUse.sheet;
+	$: voicesInUse = referencesInUse.voices;
+
 	$: voicesWithoutDialogue =
-		sceneVoices.length > 0 &&
+		voicesInUse.length > 0 &&
 		productionPrompt.trim() !== '' &&
 		!promptHasDialogue(productionPrompt);
 
@@ -963,13 +975,13 @@ ${styleSection}
 Frame metadata only (the image pixels are intentionally unavailable to you):
 ${frameMetadata()}
 ${
-	sceneCharacters
+	sheetInUse
 		? `
 Reference sheet for this scene, grouped by role. Each entry lists the pictures that show it, so cite exactly those <Picture N> tags in subject_definitions and never attribute one entry's pictures to another. CAST entries are people. SETTING entries are places and must be described as environment, never as a subject that acts or speaks. WARDROBE entries are clothing to place on the named person, taking garments only:
 ---
-${sceneCharacters}
+${sheetInUse}
 ---
-Reference pictures supply identity, clothing, or a place, never a frame. Only SETTING pictures may define where the scene happens. The backgrounds, rooms, poses, camera angles and compositions in CAST and WARDROBE pictures belong to the photos, not to this scene: never describe them, and never open the video by recreating any reference picture. ${sceneCharacters.split(String.fromCharCode(10)).includes('SETTING') ? '' : 'No location reference is attached, so take the setting only from the creative direction and the conversation; where they say nothing about it, choose a plain setting that suits the action rather than any reference background. '}In retention_analysis, state for every CAST and WARDROBE picture that its background and composition are discarded.
+Reference pictures supply identity, clothing, or a place, never a frame. Only SETTING pictures may define where the scene happens. The backgrounds, rooms, poses, camera angles and compositions in CAST and WARDROBE pictures belong to the photos, not to this scene: never describe them, and never open the video by recreating any reference picture. ${sheetInUse.split(String.fromCharCode(10)).includes('SETTING') ? '' : 'No location reference is attached, so take the setting only from the creative direction and the conversation; where they say nothing about it, choose a plain setting that suits the action rather than any reference background. '}In retention_analysis, state for every CAST and WARDROBE picture that its background and composition are discarded.
 Where a character lists an <Audio N> tag, that recording defines their speaking voice. Every recording cited anywhere in the brief is available to every speaker, and the video model hands a recorded voice to whoever speaks, so cite a character's <Audio N> tag only if that character speaks at least one line in this clip. Then cite it in subject_definitions alongside their pictures, keep their dialogue in that voice, and state that the recording supplies timbre, accent and delivery only and that none of its original words carry into the video. A voiced character who says nothing in this clip is described as silent, and their <Audio N> tag must not appear anywhere in the brief. Never give one character another's audio.
 A character with an <Audio N> tag MUST either speak at least one line, written verbatim inside <d>[Language] words.</d>, or be described explicitly as silent in this shot. Never leave a voiced character with no stated speech: the model will invent unintelligible words to fill the gap.
 Anyone who speaks without an <Audio N> tag of their own, such as a character marked as having no voice recording, needs a voice described in words in their subject_definitions entry: sex, apparent age, pitch, timbre, accent and manner of speaking, chosen to be clearly different from every recorded voice in the scene. State that they have no voice recording and that no <Audio N> belongs to them.
@@ -1120,11 +1132,11 @@ Hard constraints:
 - Spoken words: ${speechBudget(duration)} at most, counted across every <d> tag combined
 - Shots containing dialogue: ${dialogueShotBudget(duration)} at most
 ${
-	sceneCharacters
+	sheetInUse
 		? `
 Reference sheet the brief was drafted from. Consult it only where a requested change needs it, for example to cite the right <Picture N> or <Audio N> tag for someone the change brings in or gives a line to:
 ---
-${sceneCharacters}
+${sheetInUse}
 ---
 `
 		: ''
@@ -1417,7 +1429,7 @@ Write the complete revised brief now.`
 		// Build everything that can throw BEFORE the request goes out, so a failure
 		// here cannot leave the studio thinking a job is in flight.
 		// Tolerate a malformed roster rather than throwing inside the prepare step.
-		const attachedVoices = Array.isArray(sceneVoices) ? sceneVoices : [];
+		const attachedVoices = Array.isArray(voicesInUse) ? voicesInUse : [];
 		const hasDialogue = promptHasDialogue(productionPrompt);
 		// A recording whose owner says nothing in the clip would be lent to whoever does
 		// speak, so only the voices of actual speakers go to the render.

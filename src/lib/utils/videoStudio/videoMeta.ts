@@ -5,6 +5,18 @@ export type WorkflowMode = 'text' | 'first' | 'first-last' | 'reference';
  * 'first-last'. A history item may only report the submitted 'text' or 'reference',
  * with the frames it used as separate flags, so both are read.
  */
+/**
+ * The cast sheet and voice recordings that apply in a mode. Only reference mode
+ * sends pictures and audio, so in any other mode a sheet telling the drafting model
+ * to cite <Picture N> and <Audio N> tags would describe things that are not sent.
+ */
+export const sceneReferencesInUse = (
+	mode: WorkflowMode,
+	sheet: string | null,
+	voices: string[]
+): { sheet: string | null; voices: string[] } =>
+	mode === 'reference' ? { sheet, voices } : { sheet: null, voices: [] };
+
 export const workflowModeOfVideo = (video: {
 	mode?: string;
 	has_first_frame?: boolean;
