@@ -12,6 +12,7 @@ double-applying the GM's plans. See docs/game-master-design.md.
 """
 
 import json
+import logging
 import time
 from typing import Any, Optional
 from uuid import uuid4
@@ -19,6 +20,8 @@ from uuid import uuid4
 from open_webui.internal.db import Base, engine, get_db
 from pydantic import BaseModel
 from sqlalchemy import BigInteger, Boolean, Column, Integer, String, Text, inspect, text
+
+log = logging.getLogger(__name__)
 
 INTENSITIES = ("light", "firm", "ruthless")
 CADENCES = (1, 2, 3)
@@ -411,9 +414,43 @@ def _add_missing_columns() -> None:
                     )
 
 
+# Shown in the Cast as the reason, next to a working "Regenerate portrait" button.
+INTERRUPTED_PORTRAIT = "Interrupted by a restart. Use Regenerate portrait to draw it again."
+
+
+def fail_interrupted_portraits(bind: Any = None) -> int:
+    """Mark portraits a previous run left queued or running as failed.
+
+    Portrait jobs live in process memory, on the video queue, so one that was
+    waiting or drawing when the server stopped can never finish. Left alone its row
+    reads "Drawing" for good, which keeps Regenerate disabled, stops an automatic
+    portrait from being queued and keeps the panel polling. Returns how many rows
+    changed. If another process ever imports this module while the app is drawing,
+    the row reads failed until the real job finishes and writes its own result.
+    """
+    with (bind or engine).begin() as connection:
+        result = connection.execute(
+            text(
+                "UPDATE gm_portrait SET status = 'failed', error = :error, updated_at = :now "
+                "WHERE status IN ('queued', 'running')"
+            ),
+            {"error": INTERRUPTED_PORTRAIT, "now": int(time.time())},
+        )
+        return result.rowcount or 0
+
+
 GameMaster = GameMasterTable()
 
 GMSession.__table__.create(bind=engine, checkfirst=True)
 GMJournal.__table__.create(bind=engine, checkfirst=True)
 GMPortrait.__table__.create(bind=engine, checkfirst=True)
 _add_missing_columns()
+
+# This module is imported once, as the server starts, before any job can exist.
+try:
+    interrupted = fail_interrupted_portraits()
+    if interrupted:
+        log.info("Marked %d interrupted Game Master portrait(s) as failed", interrupted)
+except Exception:
+    # Never stop the server starting over a tidy-up.
+    log.exception("Could not reset interrupted Game Master portraits")
