@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import { getContext, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 
 	import { uploadFile } from '$lib/apis/files';
@@ -30,6 +30,9 @@
 		seedPlaceholder,
 		splitAppearance
 	} from '$lib/utils/characterDescription';
+	import { apiErrorText } from '$lib/utils/apiError';
+
+	const i18n: any = getContext('i18n');
 
 	const MAX_IMAGES_PER_CHARACTER = 3;
 	// Mirrors the max_length on VideoCharacterForm; exceeding it is a 422 from the API.
@@ -57,6 +60,8 @@
 
 	let loaded = false;
 	let loading = false;
+	// Why the library could not be loaded, so a failure is not shown as an empty library.
+	let loadError = '';
 	let characters: VideoCharacter[] = [];
 	let newName = '';
 	// Chosen next to the name so a new outfit or location is created as one, rather
@@ -191,8 +196,10 @@
 		loading = true;
 		try {
 			characters = await getVideoCharacterLibrary(localStorage.token);
+			loadError = '';
 		} catch (error) {
-			toast.error(`${error}`);
+			loadError = apiErrorText(error, $i18n.t('Could not load characters.'));
+			toast.error(loadError);
 		} finally {
 			loading = false;
 		}
@@ -218,7 +225,7 @@
 			showArchived = false;
 			if (kindFilter !== newKind) kindFilter = 'all';
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			creating = false;
 		}
@@ -244,7 +251,7 @@
 			characters = [...characters, created].sort((a, b) => a.name.localeCompare(b.name));
 			toast.success(`${created.name} added to your library.`);
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			busy = withoutId(busy, character.id);
 		}
@@ -263,7 +270,7 @@
 			const updated = await updateVideoCharacter(localStorage.token, character.id, patch);
 			characters = characters.map((c) => (c.id === updated.id ? updated : c));
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			busy = withoutId(busy, character.id);
 		}
@@ -280,7 +287,7 @@
 					: `${character.name} restored to your library.`
 			);
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			busy = withoutId(busy, character.id);
 		}
@@ -294,7 +301,6 @@
 		if ((patch[key] ?? '') === character[key]) return;
 		if (key === 'name' && !patch.name?.trim()) {
 			toast.error('A character needs a name.');
-			characters = [...characters];
 			return;
 		}
 		// Refuse over-length edits here rather than letting the API answer with a 422.
@@ -319,8 +325,19 @@
 				descriptionDrafts = rest;
 			}
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		}
+	};
+
+	// The name box shows the stored name and nothing rewrites it after a refused save,
+	// so an emptied name is put back by hand instead of leaving the box blank.
+	const saveName = (character: VideoCharacter, input: HTMLInputElement) => {
+		if (!input.value.trim()) {
+			input.value = character.name;
+			toast.error('A character needs a name.');
+			return;
+		}
+		void saveField(character, { name: input.value });
 	};
 
 	// The description as it stands now: what is typed and unsaved, else what is saved.
@@ -373,7 +390,7 @@
 			await saveField(character, { description: text });
 			toast.success(`Description written for ${character.name}.`);
 		} catch (error) {
-			toast.error(`The description could not be generated: ${error}`);
+			toast.error(`The description could not be generated: ${apiErrorText(error)}`);
 		} finally {
 			generating = withoutId(generating, character.id);
 		}
@@ -475,7 +492,7 @@
 			await saveField(character, { description: text });
 			toast.success(`Appearance described from ${character.name}'s images.`);
 		} catch (error) {
-			toast.error(`The images could not be described: ${error}`);
+			toast.error(`The images could not be described: ${apiErrorText(error)}`);
 		} finally {
 			describing = withoutId(describing, character.id);
 		}
@@ -489,7 +506,7 @@
 			settings.set({ ...$settings, ...patch });
 			await updateUserSettings(localStorage.token, { ui: $settings });
 		} catch (error) {
-			toast.error(`The model preference could not be saved: ${error}`);
+			toast.error(`The model preference could not be saved: ${apiErrorText(error)}`);
 		} finally {
 			savingModelPreference = false;
 		}
@@ -521,7 +538,7 @@
 			characters = characters.filter((c) => c.id !== character.id);
 			toast.success(`${character.name} removed from your library.`);
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			busy = withoutId(busy, character.id);
 		}
@@ -554,12 +571,19 @@
 			// Reference media is only handed to ComfyUI, so it is not sent through file processing.
 			const uploaded = await uploadFile(localStorage.token, file, null, false);
 			if (!uploaded?.id) throw new Error('Upload failed');
+			// The card may have changed while the file was uploading, so the new image is
+			// added to its list as it is now, not as it was when the upload began.
+			const latest = characters.find((c) => c.id === character.id) ?? character;
+			if (latest.image_file_ids.length >= MAX_IMAGES_PER_CHARACTER) {
+				toast.error('Each character can have up to 3 reference images.');
+				return;
+			}
 			const updated = await updateVideoCharacter(localStorage.token, character.id, {
-				image_file_ids: [...character.image_file_ids, uploaded.id]
+				image_file_ids: [...latest.image_file_ids, uploaded.id]
 			});
 			characters = characters.map((c) => (c.id === updated.id ? updated : c));
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			busy = withoutId(busy, character.id);
 		}
@@ -600,7 +624,7 @@
 			});
 			characters = characters.map((c) => (c.id === updated.id ? updated : c));
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			busy = withoutId(busy, character.id);
 		}
@@ -614,7 +638,7 @@
 			});
 			characters = characters.map((c) => (c.id === updated.id ? updated : c));
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			busy = withoutId(busy, character.id);
 		}
@@ -623,12 +647,14 @@
 	const removeImage = async (character: VideoCharacter, fileId: string) => {
 		busy = withId(busy, character.id);
 		try {
+			// From the list as it is now: the card handed in may be a moment out of date.
+			const latest = characters.find((c) => c.id === character.id) ?? character;
 			const updated = await updateVideoCharacter(localStorage.token, character.id, {
-				image_file_ids: character.image_file_ids.filter((id) => id !== fileId)
+				image_file_ids: latest.image_file_ids.filter((id) => id !== fileId)
 			});
 			characters = characters.map((c) => (c.id === updated.id ? updated : c));
 		} catch (error) {
-			toast.error(`${error}`);
+			toast.error(apiErrorText(error));
 		} finally {
 			busy = withoutId(busy, character.id);
 		}
@@ -838,7 +864,10 @@
 					<p
 						class="rounded-2xl border border-gray-200 py-12 text-center text-sm text-gray-500 dark:border-gray-800"
 					>
-						{#if characters.length === 0}
+						{#if loadError && characters.length === 0}
+							{$i18n.t('Could not load characters.')}
+							<button class="font-medium underline" on:click={load}>{$i18n.t('Retry')}</button>
+						{:else if characters.length === 0}
 							No characters yet. Add one above, then give them a description and reference images.
 						{:else if filtered && viewCharacters.length > 0}
 							Nothing matches.
@@ -868,7 +897,7 @@
 									<input
 										class="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-1 py-0.5 font-semibold outline-none hover:border-gray-200 focus:border-gray-500 dark:hover:border-gray-700"
 										value={character.name}
-										on:blur={(e) => saveField(character, { name: e.currentTarget.value })}
+										on:blur={(e) => saveName(character, e.currentTarget)}
 									/>
 									{#if busy.has(character.id)}
 										<Spinner className="size-4" />
@@ -888,7 +917,8 @@
 										>{character.archived ? 'Restore' : 'Archive'}</button
 									>
 									<button
-										class="shrink-0 text-xs text-gray-500 hover:underline"
+										class="shrink-0 text-xs text-gray-500 hover:underline disabled:opacity-40 disabled:no-underline"
+										disabled={busy.has(character.id)}
 										on:click={() => confirmDelete(character)}>Delete</button
 									>
 								</div>
@@ -996,16 +1026,18 @@
 												class="size-full object-cover"
 											/>
 											<button
-												class="absolute right-0 top-0 bg-black/60 px-1.5 py-0.5 text-xs leading-none text-white"
+												class="absolute right-0 top-0 bg-black/60 px-1.5 py-0.5 text-xs leading-none text-white disabled:opacity-40"
 												aria-label="Remove image"
+												disabled={busy.has(character.id)}
 												on:click={() => removeImage(character, fileId)}>&times;</button
 											>
 										</div>
 									{/each}
 									{#if character.image_file_ids.length < MAX_IMAGES_PER_CHARACTER}
 										<button
-											class="size-20 rounded-xl border border-dashed border-gray-300 text-2xl text-gray-400 hover:border-gray-500 dark:border-gray-700"
+											class="size-20 rounded-xl border border-dashed border-gray-300 text-2xl text-gray-400 hover:border-gray-500 disabled:opacity-40 dark:border-gray-700"
 											aria-label="Add reference image"
+											disabled={busy.has(character.id)}
 											on:click={() => pickImage(character.id)}>+</button
 										>
 									{/if}
@@ -1049,12 +1081,14 @@
 												src={imageUrl(character.voice_file_id)}
 											></audio>
 											<button
-												class="text-xs text-gray-500 hover:underline"
+												class="text-xs text-gray-500 hover:underline disabled:opacity-40 disabled:no-underline"
+												disabled={busy.has(character.id)}
 												on:click={() => removeVoice(character)}>Remove</button
 											>
 										{:else}
 											<button
-												class="rounded-lg border border-dashed border-gray-300 px-2.5 py-1 text-xs text-gray-500 hover:border-gray-500 dark:border-gray-700"
+												class="rounded-lg border border-dashed border-gray-300 px-2.5 py-1 text-xs text-gray-500 hover:border-gray-500 disabled:opacity-40 dark:border-gray-700"
+												disabled={busy.has(character.id)}
 												on:click={() => pickVoice(character.id)}>Add voice reference</button
 											>
 											<span class="text-xs text-gray-400"
