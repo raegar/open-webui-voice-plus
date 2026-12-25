@@ -872,14 +872,54 @@ def test_a_bare_number_for_an_id_updates_that_item_instead_of_adding_a_copy(sent
     assert result["npcs"] == [{"id": "n1", "name": "Marek", "status": "on_stage", "want": "the ledger"}]
 
 
-def test_ids_that_are_not_usable_get_the_next_free_one():
+def test_an_id_that_matches_nothing_is_taken_as_written_and_an_unusable_one_is_replaced():
     state = {"npcs": [{"id": "n1", "name": "Marek", "status": "on_stage"}]}
     result = apply_plan(state, {"update": {"npcs": [
         {"id": 3, "name": "Sam"}, {"id": True, "name": "Alex"}, {"id": -1, "name": "the porter"},
-        {"id": ["n1"], "name": "the clerk"},
+        {"id": ["n1"], "name": "the clerk"}, {"id": "7", "name": "the guard"},
     ]}})
-    assert [n["id"] for n in result["npcs"]] == ["n1", "n3", "n2", "n4", "n5"]
+    assert [n["id"] for n in result["npcs"]] == ["n1", "3", "n2", "n3", "n4", "7"]
     assert all(isinstance(n["id"], str) for n in result["npcs"])
+
+
+def test_a_gm_that_numbers_its_npcs_is_followed_consistently():
+    # Ids written as bare numbers throughout: in the update, the roster and removals.
+    first = {
+        "note": "x",
+        "scene": {"location": "the hall", "npc_ids": [1]},
+        "update": {"npcs": [{"id": 1, "name": "Marek", "status": "on_stage"}, {"id": 2, "name": "Sam"}]},
+    }
+    assert plan_needs_repair(None, first) is False
+    state = apply_plan(None, first)
+    assert [(n["id"], n["status"]) for n in state["npcs"]] == [("1", "on_stage"), ("2", "planned")]
+    assert state["scene"] == {"location": "the hall", "npc_ids": ["1"]}
+
+    second = {
+        "note": "x",
+        "scene": {"location": "the yard", "npc_ids": ["2", 2]},
+        "update": {"npcs": [{"id": 2, "want": "the ledger"}]},
+        "remove": {"npcs": [1]},
+    }
+    assert plan_needs_repair(state, second) is False
+    assert apply_plan(state, second)["npcs"] == [
+        {"id": "2", "name": "Sam", "status": "on_stage", "want": "the ledger"}
+    ]
+
+
+def test_a_roster_or_removal_by_bare_number_finds_the_prefixed_npc():
+    state = {"npcs": [
+        {"id": "n1", "name": "Marek", "status": "off_stage"},
+        {"id": "n2", "name": "Sam", "status": "on_stage"},
+        {"id": "n3", "name": "Alex", "status": "on_stage"},
+    ]}
+    plan = {"note": "x", "scene": {"location": "the hall", "npc_ids": [1, " n2 "]}, "remove": {"npcs": ["3"]}}
+    assert plan_needs_repair(state, plan) is False
+    result = apply_plan(state, plan)
+    assert [(n["id"], n["status"]) for n in result["npcs"]] == [("n1", "on_stage"), ("n2", "on_stage")]
+    assert result["scene"]["npc_ids"] == ["n1", "n2"]
+    # A number that names nobody is still an unknown id, and the plan is repaired.
+    assert plan_needs_repair(state, {"note": "x", "scene": {"location": "the hall", "npc_ids": [9]}}) is True
+    assert plan_needs_repair(state, {"note": "x", "scene": {"location": "the hall", "npc_ids": [True]}}) is True
 
 
 def test_an_item_stored_under_a_bare_number_is_still_found_by_it():

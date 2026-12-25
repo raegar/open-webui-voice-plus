@@ -343,16 +343,22 @@ def find_state_entry_id(
     return root["id"] if root else None
 
 
-def _item_id(raw: Any, prefix: str, known: dict) -> str:
-    """An item's id as a string. A bare number means that number under the prefix:
-    a model that writes 1 for n1 must update n1, not add a duplicate."""
+def _resolve_id(raw: Any, prefix: str, known: Any) -> str:
+    """An id as the model wrote it, as the id it means; "" if it cannot be one.
+
+    A bare number (1 or "1") means the item stored as n1 when there is one: a model
+    that drops the prefix must update that item, not add a copy of it. Anything
+    else is taken as written, so an id stored as a bare number still finds its item.
+    """
     if isinstance(raw, bool):
         return ""
     if isinstance(raw, int):
         raw = str(raw) if raw >= 0 else ""
     item_id = _text(raw)
     if item_id.isascii() and item_id.isdigit() and item_id not in known:
-        return f"{prefix}{item_id}"
+        prefixed = f"{prefix}{item_id}"
+        if prefixed in known:
+            return prefixed
     return item_id
 
 
@@ -380,7 +386,7 @@ def _merge_items(existing: list, updates: Any, prefix: str, limit: Optional[int]
         if not isinstance(update, dict):
             continue
         update = _clip(update)
-        item_id = _item_id(update.get("id"), prefix, by_id)
+        item_id = _resolve_id(update.get("id"), prefix, by_id)
         if item_id and item_id in by_id:
             # Before merging, or the raw id (a number, say) would replace the real one.
             update["id"] = item_id
@@ -470,7 +476,8 @@ def apply_plan(state: Optional[dict], plan: dict) -> dict:
             )
         drop = remove.get(key)
         if isinstance(drop, list):
-            drop_ids = {_text(i) for i in drop}
+            item_ids = {item.get("id") for item in items}
+            drop_ids = {_resolve_id(i, prefix, item_ids) for i in drop}
             items = [item for item in items if item.get("id") not in drop_ids]
         if items:
             result[key] = items
@@ -603,10 +610,15 @@ def validated_scene_snapshot(snapshot: Any, npcs: list[dict]) -> Optional[dict]:
     if not isinstance(snapshot, dict) or not _text(snapshot.get("location")):
         return None
     ids = snapshot.get("npc_ids")
-    if not isinstance(ids, list) or any(not isinstance(npc_id, str) for npc_id in ids):
+    if not isinstance(ids, list):
         return None
     known = {npc.get("id") for npc in npcs}
-    if any(npc_id not in known for npc_id in ids):
+    # The roster names NPCs the way the plan's updates do, bare numbers included.
+    ids = [
+        _resolve_id(npc_id, PREFIXES["npcs"], known) if isinstance(npc_id, (str, int)) else npc_id
+        for npc_id in ids
+    ]
+    if any(not isinstance(npc_id, str) or npc_id not in known for npc_id in ids):
         return None
     return {"location": _clip(snapshot["location"].strip()), "npc_ids": list(dict.fromkeys(ids))}
 
