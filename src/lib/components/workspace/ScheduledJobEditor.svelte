@@ -3,6 +3,14 @@
 	import { hiddenChatIds, models } from '$lib/stores';
 	import { getChatList } from '$lib/apis/chats';
 	import type { ScheduledJobForm } from '$lib/apis/scheduled-jobs';
+	import {
+		DAY_NAMES,
+		TITLE_MAX,
+		checkJobForm,
+		formatTime,
+		parseSchedule,
+		type ScheduleType
+	} from '$lib/utils/jobSchedule';
 
 	const i18n = getContext('i18n');
 
@@ -10,101 +18,69 @@
 	export let onSave: (data: ScheduledJobForm) => Promise<void>;
 	export let onCancel: () => void;
 
-	const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+	// The fields are filled from the job at once, not after the chat list has arrived: the
+	// form used to stay blank while that loaded, and for good when it failed.
+	const stored = parseSchedule(job ? job.schedule : 'daily');
 
-	let title = '';
-	let chat_id = '';
-	let model_id = '';
-	let prompt = '';
-	let scheduleType = 'daily'; // daily | weekdays | weekends | custom
-	let customDays: boolean[] = [false, false, false, false, false, false, false]; // Mon=0..Sun=6
-	let hour = 6;
-	let minute = 0;
-	let enabled = true;
+	let title = job?.title ?? '';
+	let chat_id = job?.chat_id ?? '';
+	// A new job starts on the first available model.
+	let model_id = job?.model_id ?? $models?.[0]?.id ?? '';
+	let prompt = job?.prompt ?? '';
+	let scheduleType: ScheduleType = stored.type;
+	let customDays: boolean[] = stored.days; // Mon=0..Sun=6
+	let time = job ? formatTime(job.hour, job.minute) : '06:00';
+	let enabled = job?.enabled ?? true;
 
-	let chats: { id: string; title: string }[] = [];
+	let allChats: { id: string; title: string }[] = [];
+	let chatsState: 'loading' | 'ready' | 'failed' = 'loading';
 	let chatQuery = '';
 	let saving = false;
 
+	// Work mode leaves private chats out, also when it is switched on while the form is open.
+	$: chats = allChats.filter((chat) => !$hiddenChatIds.has(chat.id));
+
 	$: filteredChats = chatQuery
-		? chats.filter((c) => c.title.toLowerCase().includes(chatQuery.toLowerCase()))
+		? chats.filter((c) => (c.title ?? '').toLowerCase().includes(chatQuery.toLowerCase()))
 		: chats;
 
 	$: selectedChatTitle = chats.find((c) => c.id === chat_id)?.title ?? '';
 
-	function buildScheduleString(): string {
-		if (scheduleType === 'daily') return 'daily';
-		if (scheduleType === 'weekdays') return 'weekdays';
-		if (scheduleType === 'weekends') return 'weekends';
-		const days = customDays
-			.map((on, i) => (on ? i.toString() : null))
-			.filter(Boolean)
-			.join(',');
-		return days || 'daily';
+	// The job's chat is private (and hidden by work mode), archived or deleted. Its title is
+	// deliberately not looked up.
+	$: chatNotListed =
+		chatsState === 'ready' && chat_id !== '' && !chats.some((c) => c.id === chat_id);
+
+	// The server checks every save again; this only says early what it would refuse.
+	$: check = checkJobForm(
+		{ title, chat_id, model_id, prompt, scheduleType, days: customDays, time, enabled },
+		(key, options) => $i18n.t(key, options)
+	);
+
+	async function loadChats() {
+		chatsState = 'loading';
+		try {
+			// Without the two flags the list leaves out pinned chats and chats in folders.
+			allChats = (await getChatList(localStorage.token, null, true, true)) ?? [];
+			chatsState = 'ready';
+		} catch (e) {
+			console.error(e);
+			chatsState = 'failed';
+		}
 	}
 
-	function parseSchedule(schedule: string) {
-		if (schedule === 'daily' || !schedule) {
-			scheduleType = 'daily';
-			return;
-		}
-		if (schedule === 'weekdays') {
-			scheduleType = 'weekdays';
-			return;
-		}
-		if (schedule === 'weekends') {
-			scheduleType = 'weekends';
-			return;
-		}
-		scheduleType = 'custom';
-		customDays = [false, false, false, false, false, false, false];
-		schedule.split(',').forEach((d) => {
-			const idx = parseInt(d.trim());
-			if (idx >= 0 && idx <= 6) customDays[idx] = true;
-		});
-	}
-
-	onMount(async () => {
-		chats = ((await getChatList(localStorage.token)) ?? []).filter(
-			(chat) => !$hiddenChatIds.has(chat.id)
-		);
-
-		if (job) {
-			title = job.title;
-			chat_id = job.chat_id;
-			model_id = job.model_id;
-			prompt = job.prompt;
-			hour = job.hour;
-			minute = job.minute;
-			enabled = job.enabled;
-			parseSchedule(job.schedule);
-		} else {
-			// Default model to first available
-			if ($models?.length) model_id = $models[0].id;
-		}
+	onMount(() => {
+		loadChats();
 	});
 
 	async function handleSave() {
-		if (!title.trim() || !chat_id || !model_id || !prompt.trim()) return;
+		if (saving || !check.fields) return;
 		saving = true;
 		try {
-			await onSave({
-				title: title.trim(),
-				chat_id,
-				model_id,
-				prompt: prompt.trim(),
-				schedule: buildScheduleString(),
-				hour,
-				minute,
-				enabled
-			});
+			await onSave(check.fields);
 		} finally {
 			saving = false;
 		}
-	}
-
-	function padTwo(n: number) {
-		return n.toString().padStart(2, '0');
 	}
 </script>
 
@@ -115,10 +91,12 @@
 
 	<!-- Title -->
 	<div>
-		<label class="block text-sm font-medium mb-1">{$i18n.t('Title')}</label>
+		<label class="block text-sm font-medium mb-1" for="job-title">{$i18n.t('Title')}</label>
 		<input
+			id="job-title"
 			class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none"
 			type="text"
+			maxlength={TITLE_MAX}
 			bind:value={title}
 			placeholder={$i18n.t('e.g. Morning greeting')}
 		/>
@@ -126,14 +104,17 @@
 
 	<!-- Chat picker -->
 	<div>
-		<label class="block text-sm font-medium mb-1">{$i18n.t('Target Chat')}</label>
+		<label class="block text-sm font-medium mb-1" for="job-chat">{$i18n.t('Target Chat')}</label>
 		<input
+			id="job-chat-search"
 			class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none mb-1"
 			type="text"
 			bind:value={chatQuery}
 			placeholder={$i18n.t('Search chats...')}
+			aria-label={$i18n.t('Search chats...')}
 		/>
 		<select
+			id="job-chat"
 			class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none"
 			bind:value={chat_id}
 			size="4"
@@ -144,13 +125,34 @@
 		</select>
 		{#if selectedChatTitle}
 			<div class="text-xs text-gray-500 mt-1">{$i18n.t('Selected')}: {selectedChatTitle}</div>
+		{:else if chatNotListed}
+			<div class="text-xs text-gray-500 mt-1">
+				{$i18n.t(
+					"This job's chat is not in your list (private, archived or deleted). Choose another chat to change it."
+				)}
+			</div>
+		{/if}
+		{#if chatsState === 'loading'}
+			<div class="text-xs text-gray-500 mt-1">{$i18n.t('Loading...')}</div>
+		{:else if chatsState === 'failed'}
+			<div class="text-xs text-red-600 dark:text-red-400 mt-1 flex items-center gap-2">
+				<span>{$i18n.t('Could not load your chats')}</span>
+				<button
+					type="button"
+					class="px-3 py-1.5 rounded-lg text-xs text-gray-900 dark:text-gray-100 bg-gray-100 dark:bg-gray-850 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
+					on:click={loadChats}
+				>
+					{$i18n.t('Retry')}
+				</button>
+			</div>
 		{/if}
 	</div>
 
 	<!-- Model picker -->
 	<div>
-		<label class="block text-sm font-medium mb-1">{$i18n.t('Model')}</label>
+		<label class="block text-sm font-medium mb-1" for="job-model">{$i18n.t('Model')}</label>
 		<select
+			id="job-model"
 			class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none"
 			bind:value={model_id}
 		>
@@ -162,8 +164,9 @@
 
 	<!-- Prompt -->
 	<div>
-		<label class="block text-sm font-medium mb-1">{$i18n.t('Prompt')}</label>
+		<label class="block text-sm font-medium mb-1" for="job-prompt">{$i18n.t('Prompt')}</label>
 		<textarea
+			id="job-prompt"
 			class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none resize-none"
 			rows="4"
 			bind:value={prompt}
@@ -173,8 +176,9 @@
 
 	<!-- Schedule -->
 	<div>
-		<label class="block text-sm font-medium mb-1">{$i18n.t('Schedule')}</label>
+		<label class="block text-sm font-medium mb-1" for="job-schedule">{$i18n.t('Schedule')}</label>
 		<select
+			id="job-schedule"
 			class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none"
 			bind:value={scheduleType}
 		>
@@ -185,39 +189,27 @@
 		</select>
 
 		{#if scheduleType === 'custom'}
-			<div class="flex gap-2 mt-2 flex-wrap">
+			<div class="flex gap-x-3 gap-y-1 mt-2 flex-wrap" role="group" aria-label={$i18n.t('Days')}>
 				{#each DAY_NAMES as day, i}
-					<label class="flex items-center gap-1 text-sm cursor-pointer">
+					<label class="flex items-center gap-1.5 py-1.5 text-sm cursor-pointer">
 						<input type="checkbox" bind:checked={customDays[i]} class="rounded" />
-						{day}
+						{$i18n.t(day)}
 					</label>
 				{/each}
 			</div>
 		{/if}
 	</div>
 
-	<!-- Time -->
-	<div class="flex gap-3">
-		<div class="flex-1">
-			<label class="block text-sm font-medium mb-1">{$i18n.t('Hour')} (0–23)</label>
-			<input
-				class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none"
-				type="number"
-				min="0"
-				max="23"
-				bind:value={hour}
-			/>
-		</div>
-		<div class="flex-1">
-			<label class="block text-sm font-medium mb-1">{$i18n.t('Minute')} (0–59)</label>
-			<input
-				class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none"
-				type="number"
-				min="0"
-				max="59"
-				bind:value={minute}
-			/>
-		</div>
+	<!-- Time: one field, which a phone shows as its own time picker -->
+	<div>
+		<label class="block text-sm font-medium mb-1" for="job-time">{$i18n.t('Time')}</label>
+		<input
+			id="job-time"
+			class="w-full px-3 py-2 rounded-lg bg-gray-100 dark:bg-gray-850 border border-gray-200 dark:border-gray-700 text-sm focus:outline-none"
+			type="time"
+			step="60"
+			bind:value={time}
+		/>
 	</div>
 
 	<!-- Enabled -->
@@ -227,16 +219,22 @@
 	</label>
 
 	<!-- Buttons -->
-	<div class="flex gap-2 justify-end pt-1">
+	<div class="flex flex-wrap items-center gap-2 justify-end pt-1">
+		{#if check.problem}
+			<div id="job-form-problem" class="text-xs text-gray-500 mr-auto">{check.problem}</div>
+		{/if}
 		<button
+			type="button"
 			class="px-4 py-2 rounded-lg text-sm bg-gray-100 dark:bg-gray-850 hover:bg-gray-200 dark:hover:bg-gray-700 transition"
 			on:click={onCancel}
 		>
 			{$i18n.t('Cancel')}
 		</button>
 		<button
+			type="button"
 			class="px-4 py-2 rounded-lg text-sm bg-black dark:bg-white text-white dark:text-black hover:opacity-80 transition disabled:opacity-50"
-			disabled={saving || !title.trim() || !chat_id || !model_id || !prompt.trim()}
+			disabled={saving || !check.fields}
+			aria-describedby={check.problem ? 'job-form-problem' : undefined}
 			on:click={handleSave}
 		>
 			{saving ? $i18n.t('Saving...') : $i18n.t('Save')}
