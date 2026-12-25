@@ -6,6 +6,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import { getGameMasterJournal, type GameMasterEntry } from '$lib/apis/gamemaster';
 	import { gameMasterTranscript } from '$lib/stores';
+	import { messageSnippet } from '$lib/utils/gameMaster';
 
 	const i18n = getContext('i18n');
 
@@ -66,16 +67,8 @@
 		revealed = revealed;
 	};
 
-	const snippet = (messageId: string): string => {
-		const content = history?.messages?.[messageId]?.content;
-		if (typeof content !== 'string') return '';
-		const text = content
-			.replace(/<details[\s\S]*?<\/details>/gi, '')
-			.replace(/<think>[\s\S]*?<\/think>/gi, '')
-			.replace(/\s+/g, ' ')
-			.trim();
-		return text.length > 110 ? `${text.slice(0, 110)}…` : text;
-	};
+	const snippet = (messageId: string): string =>
+		messageSnippet(history?.messages?.[messageId]?.content);
 
 	const when = (ms: number) => new Date(ms).toLocaleString();
 </script>

@@ -179,32 +179,9 @@ export const getSceneNpcs = async (
 		`${chatPath(chatId)}/scene-npcs?message_id=${encodeURIComponent(messageId)}`
 	)) ?? [];
 
-/**
- * The GM pass whose direction shaped the reply to `messageId`'s parent chain: the
- * newest successful entry on the nearest ancestor that has one. Mirrors the server's
- * find_state_entry_id, so the marker points at the direction that was really in force.
- */
-export const findSteeringEntry = (
-	entries: GameMasterIndexEntry[],
-	messages: Record<string, any>,
-	startId: string | null | undefined
-): GameMasterIndexEntry | null => {
-	const byMessage = new Map<string, GameMasterIndexEntry>();
-	for (const entry of entries) {
-		if (!entry.has_state) continue;
-		const current = byMessage.get(entry.message_id);
-		if (!current || entry.created_at >= current.created_at) byMessage.set(entry.message_id, entry);
-	}
-	const seen = new Set<string>();
-	let id = startId ?? null;
-	while (id && !seen.has(id)) {
-		seen.add(id);
-		const found = byMessage.get(id);
-		if (found) return found;
-		id = messages?.[id]?.parentId ?? null;
-	}
-	return byMessage.get('') ?? null;
-};
+// Which pass steered a reply. The lookup lives with the rest of the Game Master's view
+// logic, where it is tested against the server's own; it is still imported from here.
+export { findSteeringEntry } from '$lib/utils/gameMaster';
 
 /** Have the GM open an empty chat: plans session zero and returns the opening scene
  * card to post as the first message. Waits for the plan. */

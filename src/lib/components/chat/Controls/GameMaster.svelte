@@ -29,6 +29,7 @@
 		pendingGameMaster,
 		user
 	} from '$lib/stores';
+	import { isDrawing, milestoneProgress } from '$lib/utils/gameMaster';
 	import GameMasterCast from './GameMasterCast.svelte';
 	import GameMasterTalk from './GameMasterTalk.svelte';
 
@@ -76,9 +77,7 @@
 	$: canDraw =
 		!!$config?.features?.enable_video_generation &&
 		($user?.role === 'admin' || !!$user?.permissions?.features?.image_generation);
-	$: drawing = (status?.portraits ?? []).some(
-		(p) => p.status === 'queued' || p.status === 'running'
-	);
+	$: drawing = isDrawing(status?.portraits);
 	$: people = characters.filter((c) => (c.kind ?? 'character') === 'character');
 
 	const loadCharacters = async () => {
@@ -97,10 +96,9 @@
 	const schedulePoll = () => {
 		if (pollTimer) clearTimeout(pollTimer);
 		pollTimer = null;
-		const drawingNow = (status?.portraits ?? []).some(
-			(p) => p.status === 'queued' || p.status === 'running'
-		);
-		if (status?.running || drawingNow) pollTimer = setTimeout(() => void refresh(), POLL_MS);
+		if (status?.running || isDrawing(status?.portraits)) {
+			pollTimer = setTimeout(() => void refresh(), POLL_MS);
+		}
 	};
 
 	const refresh = async () => {
@@ -370,16 +368,13 @@
 				</button>
 			</div>
 			{#if current?.state}
-				{@const milestones = current.state.arc?.milestones ?? []}
-				{#if current.state.arc?.destination && milestones.length}
+				{@const progress = milestoneProgress(current.state.arc)}
+				{#if progress}
 					<div class="text-gray-500">
 						{$i18n.t('Story arc')}: {$i18n.t('milestone')}
-						{Math.min(
-							milestones.filter((m) => m.status === 'reached').length + 1,
-							milestones.filter((m) => m.status !== 'dropped').length
-						)}
+						{progress.current}
 						{$i18n.t('of')}
-						{milestones.filter((m) => m.status !== 'dropped').length}
+						{progress.total}
 					</div>
 				{:else}
 					<div class="flex items-center gap-2 text-gray-500">
