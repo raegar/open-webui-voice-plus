@@ -149,11 +149,10 @@
 	});
 
 	onDestroy(() => {
-		if (floatingButtons) {
-			contentContainerElement?.removeEventListener('mouseup', updateButtonPosition);
-			document.removeEventListener('mouseup', updateButtonPosition);
-			document.removeEventListener('keydown', keydownHandler);
-		}
+		// Whatever `floatingButtons` is now: it can change after the listeners were added.
+		contentContainerElement?.removeEventListener('mouseup', updateButtonPosition);
+		document.removeEventListener('mouseup', updateButtonPosition);
+		document.removeEventListener('keydown', keydownHandler);
 	});
 </script>
 
