@@ -2841,7 +2841,10 @@
 			await flushPendingCharacters(_chatId);
 			await flushPendingGameMaster(_chatId);
 
-			window.history.replaceState(history.state, '', `/c/${_chatId}`);
+			// The page's own state, not `history.state`: here `history` is the chat's message
+			// tree, so that passed nothing and wiped what the router keeps on this entry.
+			// Coming Back to it then changed the address but not the page.
+			window.history.replaceState(window.history.state, '', `/c/${_chatId}`);
 
 			await tick();
 
