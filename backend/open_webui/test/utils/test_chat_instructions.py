@@ -13,7 +13,7 @@ def test_instructions_follow_the_character_profiles():
         {"role": "user", "content": "Hello"},
     ]
     messages = inject_character_personality(
-        messages, [{"name": "Brian", "description": "A dry, understated geek."}]
+        messages, [{"name": "Alex", "description": "Patient, with dry humour."}]
     )
 
     result = inject_chat_instructions(messages, "Always reply in iambic pentameter.")

@@ -1,7 +1,10 @@
 from types import SimpleNamespace
 
+from open_webui.models.game_master import GameMaster
+from open_webui.models.video_characters import VideoCharacters
 from open_webui.utils.user_turn_narration import (
     build_user_turn_narration_note,
+    get_player_character_name,
     get_stored_narrate_user_turn,
     inject_user_turn_narration,
 )
@@ -85,3 +88,39 @@ def test_stored_switch_is_read_from_the_chat_params():
     ) is False
     assert get_stored_narrate_user_turn(SimpleNamespace(chat={})) is False
     assert get_stored_narrate_user_turn(None) is False
+
+
+def _player_lookup(monkeypatch, session, characters):
+    monkeypatch.setattr(GameMaster, "get_session", lambda user_id, chat_id: session)
+    monkeypatch.setattr(VideoCharacters, "get_for_chat", lambda user_id, chat_id: characters)
+
+
+def test_player_character_name_is_the_one_marked_in_the_game_master_panel(monkeypatch):
+    session = SimpleNamespace(config={"player_character_id": "c2"})
+    characters = [SimpleNamespace(id="c1", name="Sam"), SimpleNamespace(id="c2", name="  Alex ")]
+    _player_lookup(monkeypatch, session, characters)
+
+    assert get_player_character_name("u1", "chat1") == "Alex"
+
+
+def test_player_character_name_is_empty_without_a_session_or_a_marked_character(monkeypatch):
+    characters = [SimpleNamespace(id="c1", name="Sam")]
+
+    _player_lookup(monkeypatch, None, characters)
+    assert get_player_character_name("u1", "chat1") == ""
+
+    _player_lookup(monkeypatch, SimpleNamespace(config={}), characters)
+    assert get_player_character_name("u1", "chat1") == ""
+
+    # Marked, but no longer attached to the chat.
+    _player_lookup(monkeypatch, SimpleNamespace(config={"player_character_id": "gone"}), characters)
+    assert get_player_character_name("u1", "chat1") == ""
+
+
+def test_player_character_lookup_never_raises(monkeypatch):
+    def broken(user_id, chat_id):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(GameMaster, "get_session", broken)
+
+    assert get_player_character_name("u1", "chat1") == ""
