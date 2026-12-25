@@ -30,6 +30,10 @@
 
 	let wakeLock = null;
 	let destroyed = false;       // set first thing in onDestroy; late callbacks check it
+	// The store alone is not enough: a call screen that has been destroyed still reads
+	// it, and it is true again as soon as the next chat's call screen opens. Without
+	// this the old one restarted its microphone and sent everything a second time.
+	const active = () => !destroyed && $showCallOverlay;
 	let model = null;
 	let loading = false;
 	let pendingTranscriptions = 0; // recordings sent for transcription and not yet answered
@@ -203,7 +207,7 @@
 	};
 
 	const stopRecordingCallback = async (_continue = true) => {
-		if ($showCallOverlay) {
+		if (active()) {
 			console.log('%c%s', 'color: red; font-size: 20px;', '🚨 stopRecordingCallback 🚨');
 			const _audioChunks = audioChunks.slice(0);
 			const _mimeType = (mediaRecorder && typeof mediaRecorder !== 'boolean') ? mediaRecorder.mimeType : 'audio/webm';
@@ -246,7 +250,7 @@
 	};
 
 	const startRecording = async () => {
-		if ($showCallOverlay) {
+		if (active()) {
 			// Reuse the stream only while its microphone track is still live: a track the
 			// browser has ended (device change, app backgrounded) records nothing at all.
 			const liveTrack = audioStream?.getAudioTracks().some((t) => t.readyState === 'live');
@@ -255,9 +259,12 @@
 					console.log('[recording] microphone track ended; requesting a new stream');
 					audioStream.getTracks().forEach((t) => t.stop());
 				}
-				audioStream = await navigator.mediaDevices.getUserMedia({
+				const stream = await navigator.mediaDevices.getUserMedia({
 					audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
 				});
+				// Closed while the browser was opening the microphone: give it straight back.
+				if (!active()) { stream.getTracks().forEach((t) => t.stop()); return; }
+				audioStream = stream;
 			}
 			mediaRecorder = new MediaRecorder(audioStream);
 			mediaRecorder.onstart = () => { console.log('Recording started'); audioChunks = []; };
@@ -363,7 +370,7 @@
 
 	// Desktop: hold Space to talk.
 	const onPttKeyDown = (e: KeyboardEvent) => {
-		if (!$showCallOverlay || !pushToTalk || e.code !== 'Space' || isTypingTarget(e.target)) return;
+		if (!active() || !pushToTalk || e.code !== 'Space' || isTypingTarget(e.target)) return;
 		e.preventDefault();
 		if (e.repeat) return;
 		unlockAudioElement(document.getElementById('audioElement') as HTMLAudioElement);
@@ -421,7 +428,7 @@
 
 		const detectSound = () => {
 			const processFrame = () => {
-				if (loopId !== analyserGeneration || !mediaRecorder || !$showCallOverlay) return;
+				if (loopId !== analyserGeneration || !mediaRecorder || !active()) return;
 
 				if (assistantSpeaking && !($settings?.voiceInterruption ?? false)) {
 					analyser.maxDecibels = 0;
@@ -582,7 +589,7 @@
 	};
 
 	const speakSpeechSynthesisHandler = (content) => {
-		if ($showCallOverlay) {
+		if (active()) {
 			return new Promise((resolve) => {
 				let voices = [];
 				const getVoicesLoop = setInterval(async () => {
@@ -603,7 +610,7 @@
 	};
 
 	const playAudio = (audio) => {
-		if ($showCallOverlay) {
+		if (active()) {
 			return new Promise((resolve) => {
 				// The chat page's element, unlocked when the voice mode button was tapped.
 				const audioElement = document.getElementById('audioElement') as HTMLAudioElement;
