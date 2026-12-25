@@ -12,7 +12,7 @@ const registered = () => {
 };
 
 const inlineTypes = (text: string) =>
-	(marked.lexer(text)[0] as any).tokens.map((token) => token.type);
+	(marked.lexer(text)[0] as any).tokens.map((token: any) => token.type);
 
 const text = 'Maths $x^2$ and a source [1].';
 

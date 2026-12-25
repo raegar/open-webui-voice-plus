@@ -327,8 +327,8 @@ const typesIn = (tokens: any[]): string[] =>
 		token.type,
 		...typesIn(token.tokens),
 		...typesIn(token.items),
-		...(token.header ?? []).flatMap((cell) => typesIn(cell.tokens)),
-		...(token.rows ?? []).flat().flatMap((cell) => typesIn(cell.tokens))
+		...(token.header ?? []).flatMap((cell: any) => typesIn(cell.tokens)),
+		...(token.rows ?? []).flat().flatMap((cell: any) => typesIn(cell.tokens))
 	]);
 
 /** What each Markdown component used to run for itself, on a `marked` of its own here. */
@@ -340,8 +340,8 @@ const registerAsEachMessageDid = (target: Marked) => {
 
 	target.use(markedKatexExtension(options));
 	target.use(markedExtension(options));
-	target.use(citationExtension(options));
-	target.use(footnoteExtension(options));
+	target.use(citationExtension());
+	target.use(footnoteExtension());
 	target.use(disableSingleTilde);
 	target.use({
 		extensions: [
@@ -432,7 +432,7 @@ describe('chat markdown tokens', () => {
 
 	it('keeps a single tilde as text and strikes only a double one', () => {
 		const [paragraph] = tokensFor('~one~ and ~~two~~') as any[];
-		expect(paragraph.tokens.map((token) => [token.type, token.raw])).toEqual([
+		expect(paragraph.tokens.map((token: any) => [token.type, token.raw])).toEqual([
 			['text', '~one~ and '],
 			['del', '~~two~~']
 		]);

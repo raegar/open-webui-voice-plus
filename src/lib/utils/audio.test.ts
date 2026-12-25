@@ -54,7 +54,7 @@ describe('AudioQueue', () => {
 		const audio = fakeAudio();
 		const queue: any = new AudioQueue(audio);
 		const events: string[] = [];
-		queue.onStopped = ({ event }) => events.push(event);
+		queue.onStopped = ({ event }: { event: string }) => events.push(event);
 
 		queue.enqueue('blob:a');
 		queue.enqueue('blob:b');

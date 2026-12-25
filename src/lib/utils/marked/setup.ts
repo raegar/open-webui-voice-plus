@@ -32,8 +32,8 @@ export const setupMarked = () => {
 
 	marked.use(markedKatexExtension(options));
 	marked.use(markedExtension(options));
-	marked.use(citationExtension(options));
-	marked.use(footnoteExtension(options));
+	marked.use(citationExtension());
+	marked.use(footnoteExtension());
 	marked.use(disableSingleTilde);
 	marked.use({
 		extensions: [
