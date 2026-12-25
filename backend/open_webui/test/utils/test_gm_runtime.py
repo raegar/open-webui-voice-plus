@@ -110,6 +110,15 @@ class FakeTable:
     def get_portraits(self, user_id, chat_id):
         return list(self.portraits.values())
 
+    def get_portrait(self, user_id, chat_id, npc_id):
+        return self.portraits.get(npc_id)
+
+    def set_portrait(self, user_id, chat_id, npc_id, **fields):
+        row = self.portraits.setdefault(npc_id, SimpleNamespace(npc_id=npc_id))
+        for key, value in fields.items():
+            setattr(row, key, value)
+        return row
+
 
 @pytest.fixture
 def env(monkeypatch):
@@ -589,6 +598,64 @@ def test_a_portrait_is_drawn_from_the_template_when_the_writer_fails(env, monkey
     # No model to ask: the template, and no call.
     env.request.app.state.MODELS.clear()
     assert write_prompt(env) == template and len(env.calls) == 3
+
+
+# --- a renamed NPC keeps their portrait ---------------------------------------------
+
+STRANGER = {"npcs": [{"id": "n1", "name": "the hooded stranger", "status": "on_stage", "look": "grey coat"}]}
+
+
+def portrait(env, **fields):
+    row = {"name": "the hooded stranger", "status": "ready", "file_id": "f1", "source": "generated"}
+    return env.table.set_portrait("user", "chat", "n1", **{**row, **fields})
+
+
+def rename_pass(env, **npc):
+    env.table.add_entry("user", "chat", message_id="a1", kind="turn", state=STRANGER, note="hold")
+    env.replies.append(plan_reply(
+        scene={"location": "the hall", "npc_ids": ["n1"]},
+        update={"npcs": [{"id": "n1", "name": "Marek", **npc}]},
+    ))
+    return run_pass(env, "a2")
+
+
+@pytest.mark.parametrize("source", ["generated", "uploaded"])
+def test_a_renamed_npc_keeps_their_portrait(env, monkeypatch, source):
+    env.table.session.config["auto_portraits"] = True
+    queued = []
+
+    async def queue(request, user, chat_id, npc, **kwargs):
+        queued.append(npc["name"])
+        return True
+
+    monkeypatch.setattr(gm, "queue_npc_portrait", queue)
+    row = portrait(env, source=source)
+    assert rename_pass(env).state["npcs"][0]["name"] == "Marek"
+    assert (row.name, row.file_id, row.source, row.status) == ("Marek", "f1", source, "ready")
+    assert queued == []
+
+
+def test_a_new_face_under_an_old_id_does_not_inherit_the_portrait(env):
+    row = portrait(env)
+    rename_pass(env, look="a scar, a red coat")
+    assert row.name == "the hooded stranger"
+
+
+def test_a_portrait_drawn_for_someone_else_with_that_id_is_left_alone(env):
+    # Ids are reused across branches: this row belongs to another branch's n1.
+    row = portrait(env, name="Sam")
+    rename_pass(env)
+    assert row.name == "Sam"
+
+
+def test_a_failure_carrying_a_portrait_over_does_not_cost_the_plan(env, monkeypatch):
+    portrait(env)
+
+    def boom(*_):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(env.table, "get_portrait", boom)
+    assert rename_pass(env).state["npcs"][0]["name"] == "Marek"
 
 
 # --- the first reply and the opening ------------------------------------------------

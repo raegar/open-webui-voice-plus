@@ -867,6 +867,30 @@ def npcs_needing_portraits(state: Optional[dict], portraits: dict) -> list[dict]
     return needed
 
 
+def renamed_npcs(before: Optional[dict], after: Optional[dict]) -> dict:
+    """NPCs one pass renamed: {id: (old name, new name)}.
+
+    Only a change of name with the look left alone counts: "the hooded stranger"
+    who turns out to be called Marek. A new look under an old id is a different NPC
+    (ids are reused), who gets a portrait of their own.
+    """
+    old = _by_id((before or {}).get("npcs"))
+    renamed = {}
+    for npc_id, npc in _by_id((after or {}).get("npcs")).items():
+        was = old.get(npc_id)
+        if not was:
+            continue
+        old_name, new_name = _text(was.get("name")), _text(npc.get("name"))
+        if (
+            old_name
+            and new_name
+            and old_name != new_name
+            and _text(was.get("look")) == _text(npc.get("look"))
+        ):
+            renamed[npc_id] = (old_name, new_name)
+    return renamed
+
+
 def scene_npcs(
     state: Optional[dict], portraits: dict, *, include_departed: bool = False
 ) -> list[dict]:
@@ -1780,6 +1804,15 @@ async def run_gm_pass(
                     tokens,
                     duration_ms / 1000,
                 )
+                try:
+                    # A portrait is matched to its NPC by id and name, so one who is
+                    # only renamed keeps theirs rather than being drawn again.
+                    for npc_id, (old_name, new_name) in renamed_npcs(before, new_state).items():
+                        portrait = GameMaster.get_portrait(user.id, chat_id, npc_id)
+                        if portrait and portrait.name == old_name:
+                            GameMaster.set_portrait(user.id, chat_id, npc_id, name=new_name)
+                except Exception:
+                    log.exception("Could not carry portraits over a rename for chat %s", chat_id)
                 if session.config.get("auto_portraits", True):
                     await queue_missing_portraits(request, user, chat_id, new_state, gm_model)
                 await emit({"status": "done"})
@@ -2153,9 +2186,19 @@ async def queue_missing_portraits(
     from open_webui.models.video_characters import VideoCharacters
 
     try:
-        drawn = {p.npc_id: p.name for p in GameMaster.get_portraits(user.id, chat_id)}
+        rows = GameMaster.get_portraits(user.id, chat_id)
+        drawn = {p.npc_id: p.name for p in rows}
+        # The player's own picture stays until they replace it, whatever the NPC is
+        # called now. Regenerating by hand still draws over it.
+        uploaded = {
+            p.npc_id
+            for p in rows
+            if getattr(p, "source", "") == "uploaded" and getattr(p, "status", "") == "ready"
+        }
         characters = VideoCharacters.get_for_chat(user.id, chat_id)
         for npc in exclude_attached_npcs(npcs_needing_portraits(state, drawn), characters):
+            if npc.get("id") in uploaded:
+                continue
             if not await queue_npc_portrait(request, user, chat_id, npc, model_id=model_id):
                 return
     except Exception:

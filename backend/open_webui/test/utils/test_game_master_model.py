@@ -266,4 +266,3 @@ def test_portraits_left_waiting_or_drawing_by_a_restart_are_marked_failed():
     assert (found["n5"].status, found["n5"].error, found["n5"].updated_at) == ("failed", "old", 1)
     # Running it again changes nothing.
     assert fail_interrupted_portraits(bind=engine) == 0
-

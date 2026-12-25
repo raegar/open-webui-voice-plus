@@ -1011,3 +1011,28 @@ def test_a_normal_reply_is_split_into_content_reasoning_and_tokens():
 )
 def test_an_oddly_shaped_reply_is_read_as_far_as_it_can_be(response, expected):
     assert _reply_parts(response) == expected
+
+
+# --- A renamed NPC keeps their portrait ---------------------------------------------
+
+from open_webui.utils.game_master import renamed_npcs  # noqa: E402
+
+
+def test_only_a_change_of_name_with_the_same_look_is_a_rename():
+    before = {"npcs": [
+        {"id": "n1", "name": "the hooded stranger", "look": "grey coat"},
+        {"id": "n2", "name": "Sam", "look": "red scarf"},
+        {"id": "n3", "name": "Alex", "look": "tall"},
+        {"id": "n4", "name": "", "look": "bald"},
+    ]}
+    after = {"npcs": [
+        {"id": "n1", "name": "Marek", "look": " grey coat "},
+        # A new look under an old id is someone else.
+        {"id": "n2", "name": "the clerk", "look": "blue cap"},
+        {"id": "n3", "name": "Alex", "look": "tall"},
+        {"id": "n4", "name": "the porter", "look": "bald"},
+        {"id": "n5", "name": "the guard", "look": "armour"},
+    ]}
+    assert renamed_npcs(before, after) == {"n1": ("the hooded stranger", "Marek")}
+    assert renamed_npcs(None, after) == {} and renamed_npcs(before, None) == {}
+    assert renamed_npcs({"npcs": "odd"}, {"npcs": [None, 5]}) == {}
