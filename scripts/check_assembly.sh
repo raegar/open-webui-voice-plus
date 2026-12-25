@@ -63,6 +63,10 @@ if [ "${1:-}" = "--write-upstream-list" ]; then
 	exit 0
 fi
 
+# deploy.sh exports MSYS_NO_PATHCONV=1 for its docker calls. Here it would stop
+# Git Bash turning /tmp/... into a Windows path for python, which then cannot
+# find the folder. Nothing in this script calls docker.
+unset MSYS_NO_PATHCONV
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 APP="$TMP/backend/open_webui"
