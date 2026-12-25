@@ -257,6 +257,23 @@ def test_history_from_the_database_matches_the_old_full_read(
         )
 
 
+def test_a_search_that_finds_nothing_reads_the_files_in_two_queries(
+    monkeypatch, user_with_files
+):
+    """Every query sorts all the user's files, so the count must not grow with them."""
+    monkeypatch.setattr(videos, "HISTORY_PAGE_SIZE", 2)
+    opened = []
+    real_get_db = videos.get_db
+
+    def counting_get_db():
+        opened.append(1)
+        return real_get_db()
+
+    monkeypatch.setattr(videos, "get_db", counting_get_db)
+    assert len(list(videos._iter_user_file_rows(user_with_files.id))) == 7
+    assert len(opened) == 2
+
+
 def test_reading_the_users_files_never_touches_another_users(user_with_files):
     rows = list(videos._iter_user_file_rows(user_with_files.id))
     assert len(rows) == 7

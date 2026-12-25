@@ -720,6 +720,20 @@ def test_a_dropped_download_is_tried_again_because_nothing_else_would_collect_it
     assert comfy.counts["view"] == 3
 
 
+def test_a_download_cut_off_halfway_is_tried_again_too():
+    """requests reports a connection lost mid-file as its own kind of error."""
+    clip = FakeResponse(content=b"bytes", content_type="video/mp4")
+    cut = requests.exceptions.ChunkedEncodingError("connection broken")
+    comfy = Comfy([VIDEO_DONE], view=[cut, clip])
+    assert render(comfy) == (b"bytes", "clip.mp4", "video/mp4")
+    assert comfy.counts["view"] == 2
+
+    comfy = Comfy([VIDEO_DONE], view=[cut, cut, cut, clip])
+    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+        render(comfy)
+    assert comfy.counts["view"] == 3
+
+
 def test_a_download_comfyui_refuses_is_not_retried():
     comfy = Comfy([VIDEO_DONE], view=[FakeResponse(None, status_code=404)])
     assert failure(comfy) == "ComfyUI could not return the finished video (HTTP 404)"

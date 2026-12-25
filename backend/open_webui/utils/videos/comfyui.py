@@ -877,9 +877,11 @@ class ComfyUIVideoClient:
             try:
                 response = await self._request("GET", f"/view?{query}")
                 break
-            except ComfyUIUnavailableError:
+            except (ComfyUIUnavailableError, requests.RequestException):
                 # The render is done and only this request can bring it home, so
-                # one dropped connection is not worth losing it over.
+                # one dropped connection is not worth losing it over. That
+                # includes one cut while the file was coming down, which requests
+                # reports as a different error from a refused connection.
                 if attempt == DOWNLOAD_ATTEMPTS:
                     raise
                 await self.sleep(self.poll_interval)

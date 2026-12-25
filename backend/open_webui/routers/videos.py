@@ -383,9 +383,12 @@ def _iter_user_file_rows(user_id: str):
 
     The history used to load every file the user has, including the text extracted
     from each document, to show a handful of videos. This reads only the four
-    columns it needs, a page at a time, so a caller that has enough stops early.
-    Each page continues after the last row seen rather than at an offset, so a file
-    stored between two pages can neither repeat a row nor skip one.
+    columns it needs: the newest page first, so a caller that has enough stops
+    early, then everything older in one go. (Nothing indexes this order, so every
+    query sorts all the user's files; reading the rest page by page made a search
+    that finds nothing slower with every file stored.) The second read continues
+    after the last row seen rather than at an offset, so a file stored in between
+    can neither repeat a row nor skip one.
     """
     created = func.coalesce(File.created_at, 0)
     last = None
@@ -402,14 +405,13 @@ def _iter_user_file_rows(user_id: str):
                         and_(created == last_created, File.id < last_id),
                     )
                 )
-            page = (
-                query.order_by(created.desc(), File.id.desc())
-                .limit(HISTORY_PAGE_SIZE)
-                .all()
-            )
+            query = query.order_by(created.desc(), File.id.desc())
+            if last is None:
+                query = query.limit(HISTORY_PAGE_SIZE)
+            page = query.all()
         for file_id, filename, meta, created_at in page:
             yield file_id, filename, meta, created_at
-        if len(page) < HISTORY_PAGE_SIZE:
+        if last is not None or len(page) < HISTORY_PAGE_SIZE:
             return
         last = (page[-1][3] or 0, page[-1][0])
 
