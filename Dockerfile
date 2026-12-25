@@ -1,4 +1,4 @@
-# Build custom Open WebUI with noise-adaptive voice
+# Open WebUI fork: upstream image + this repo's frontend + the fork's backend files and patches
 #
 # The base is pinned by digest: upstream 0.8.12 (revision 9bd84258d, 2026-03-27).
 # Every patch below is written against that layout. The floating :main tag is
@@ -40,4 +40,4 @@ RUN --network=none --mount=type=bind,source=scripts,target=/fork/scripts --mount
     mkdir /tmp/owui-check \
     && DATA_DIR=/tmp/owui-check WEBUI_SECRET_KEY=test-only PYTHONDONTWRITEBYTECODE=1 \
     python3 -B /fork/scripts/check_image.py /app/backend/open_webui
-LABEL description="Open WebUI with adaptive voice threshold"
+LABEL description="Open WebUI personal fork (video studio, characters, game master, memory, voice)"
