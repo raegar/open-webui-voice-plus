@@ -444,7 +444,7 @@
 							<div class="flex flex-wrap items-baseline gap-x-2 text-xs text-gray-500">
 								<span>Characters: click once to show only theirs, again to hide theirs.</span>
 								<Tooltip
-									content="Links memories to characters again from scratch, for example after attaching characters to older chats. New memories are linked automatically."
+									content="Links memories to characters again, for example after attaching characters to older chats. Links from chats you have since deleted are kept. New memories are linked automatically."
 								>
 									<button
 										class="hover:text-gray-800 disabled:opacity-40 dark:hover:text-gray-200"

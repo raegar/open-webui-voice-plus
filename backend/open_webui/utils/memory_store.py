@@ -148,6 +148,10 @@ class MemoryStore:
         every link (after attaching characters to old chats, say). Returns how many
         memories were indexed.
 
+        A full rebuild starts from the links stored so far, so a memory keeps the
+        chat it was recorded in: links from chats that no longer exist are kept, and
+        the others follow their chat's characters as they are now.
+
         load_sources returns (chat_index, chat_characters, library_names); see
         memory_characters.load_owui_sources.
         """
@@ -167,7 +171,11 @@ class MemoryStore:
             return 0
         chat_index, chat_characters, library_names = load_sources()
         attributions = attribute(
-            [tuple(row) for row in rows], chat_index, chat_characters, library_names
+            [tuple(row) for row in rows],
+            chat_index,
+            chat_characters,
+            library_names,
+            previous=self.characters_index.links() if full else None,
         )
         self.characters_index.save(attributions, replace_all=full)
         return len(attributions)

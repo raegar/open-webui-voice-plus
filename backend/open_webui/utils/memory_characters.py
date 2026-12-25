@@ -84,24 +84,47 @@ def attribute(
     chat_index: dict,
     chat_characters: dict,
     library_names: Iterable[str],
+    previous: Optional[dict] = None,
 ) -> dict:
     """Characters for each memory.
 
     memories: (message_id, conversation_id, content, source_type) rows.
     chat_index: content_key -> chat_id, over Open WebUI chat messages.
     chat_characters: chat_id -> list of character names for that chat.
+    previous: the links stored so far, as MemoryCharacterIndex.links() returns
+        them, when every link is being rebuilt. A recorded memory that was linked
+        to a chat stays with that chat: matching its text again would lose the
+        link once the chat is deleted or the message edited, and could move it to
+        another chat that happens to hold the same words. Imported memories never
+        had a chat and are always worked out again.
     Returns message_id -> (characters, how, chat_id), how being chat, named or none.
     """
     names = inferable_names(library_names)
+    previous = previous or {}
     result = {}
     imported: dict[str, list[tuple]] = {}
     for message_id, conversation_id, content, source_type in memories:
         if source_type:
             imported.setdefault(conversation_id, []).append((message_id, content))
             continue
+        old_characters, old_how, old_chat = previous.get(message_id, ([], "none", ""))
+        was_linked = old_how == "chat" and bool(old_chat)
+        if was_linked and old_chat in chat_characters:
+            # Its chat is still there: follow the characters that chat has now.
+            result[message_id] = (chat_characters[old_chat], "chat", old_chat)
+            continue
+        if was_linked and old_characters:
+            # Its chat is gone. Keep what was known; it cannot be derived again.
+            result[message_id] = (list(old_characters), "chat", old_chat)
+            continue
         chat_id = chat_index.get(content_key(content) or "")
-        characters = chat_characters.get(chat_id, []) if chat_id else []
-        result[message_id] = (characters, "chat" if chat_id else "none", chat_id or "")
+        if chat_id:
+            result[message_id] = (chat_characters.get(chat_id, []), "chat", chat_id)
+        elif was_linked:
+            # Gone, and it named nobody: all that is left to keep is which chat it was.
+            result[message_id] = ([], "chat", old_chat)
+        else:
+            result[message_id] = ([], "none", "")
     for conversation_id, rows in imported.items():
         text = "\n".join(content for _, content in rows if isinstance(content, str))
         characters = named_in(text, names)
@@ -125,6 +148,24 @@ class MemoryCharacterIndex:
         connection = self.connect()
         try:
             return {row[0] for row in connection.execute("SELECT message_id FROM memory_indexed")}
+        finally:
+            connection.close()
+
+    def links(self) -> dict:
+        """message_id -> (characters, how, chat_id) as stored now."""
+        connection = self.connect()
+        try:
+            characters: dict[str, list[str]] = {}
+            for message_id, name in connection.execute(
+                "SELECT message_id, character FROM memory_character ORDER BY character"
+            ):
+                characters.setdefault(message_id, []).append(name)
+            return {
+                message_id: (characters.get(message_id, []), how, chat_id)
+                for message_id, chat_id, how in connection.execute(
+                    "SELECT message_id, chat_id, how FROM memory_indexed"
+                )
+            }
         finally:
             connection.close()
 

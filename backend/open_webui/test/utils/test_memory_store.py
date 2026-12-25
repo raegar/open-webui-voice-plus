@@ -183,6 +183,106 @@ def test_a_full_relink_replaces_old_links(store):
     assert ids(store.search(include=["Sam"])) == []
 
 
+def links_of(store):
+    return {
+        item["message_id"]: [c["name"] for c in item["characters"]]
+        for item in store.search()["items"]
+    }
+
+
+def test_a_full_relink_keeps_links_from_deleted_chats(store):
+    store.sync_characters(fake_sources)
+
+    def chat_1_deleted():
+        index, characters, names = fake_sources()
+        index = {key: chat for key, chat in index.items() if chat != "chat-1"}
+        return index, {"chat-2": characters["chat-2"]}, names
+
+    assert store.sync_characters(chat_1_deleted, full=True) == 4
+    assert ids(store.search(include=["Sam"])) == ["m2", "m1"]
+    assert links_of(store) == {
+        "m1": ["Alex", "Sam"], "m2": ["Alex", "Sam"], "m3": [], "m4": ["Marek"]
+    }
+    stored = store.characters_index.links()
+    assert stored["m1"] == (["Alex", "Sam"], "chat", "chat-1")
+    assert stored["m2"] == (["Alex", "Sam"], "chat", "chat-1")
+    # Again and again: nothing wears off.
+    store.sync_characters(chat_1_deleted, full=True)
+    assert store.characters_index.links() == stored
+    assert store.summary()["unindexed"] == 0
+
+
+def test_a_full_relink_with_no_chats_at_all_drops_no_chat_link(store):
+    store.sync_characters(fake_sources)
+    before = store.characters_index.links()
+
+    assert store.sync_characters(lambda: ({}, {}, []), full=True) == 4
+    assert store.characters_index.links() == before
+
+
+def test_a_full_relink_follows_a_chat_whose_message_was_edited(store):
+    store.sync_characters(fake_sources)
+
+    def m1_edited():
+        from open_webui.utils.memory_characters import content_key
+
+        index, _, names = fake_sources()
+        del index[content_key("Sam hides the key")]
+        return index, {"chat-1": ["Marek"], "chat-2": ["Marek"]}, names
+
+    store.sync_characters(m1_edited, full=True)
+    # m1's text is no longer in chat-1, but it is still that chat's memory.
+    assert links_of(store)["m1"] == ["Marek"]
+    assert store.characters_index.links()["m1"] == (["Marek"], "chat", "chat-1")
+
+
+def test_a_full_relink_does_not_move_a_memory_to_another_chat_with_the_same_words(store):
+    store.sync_characters(fake_sources)
+
+    def same_words_elsewhere():
+        from open_webui.utils.memory_characters import content_key
+
+        # chat-1 has been deleted, and chat-2 happens to hold m1's words.
+        return (
+            {content_key("Sam hides the key"): "chat-2"},
+            {"chat-2": ["Marek"]},
+            ["Sam", "Alex", "Marek"],
+        )
+
+    store.sync_characters(same_words_elsewhere, full=True)
+    assert store.characters_index.links()["m1"] == (["Alex", "Sam"], "chat", "chat-1")
+
+
+def test_a_full_relink_links_what_had_no_chat_before(store):
+    def nothing_matches():
+        return {}, {}, []
+
+    store.sync_characters(nothing_matches)
+    assert links_of(store) == {"m1": [], "m2": [], "m3": [], "m4": []}
+    store.sync_characters(fake_sources, full=True)
+    assert links_of(store) == {
+        "m1": ["Alex", "Sam"], "m2": ["Alex", "Sam"], "m3": [], "m4": ["Marek"]
+    }
+
+
+def test_a_new_memory_is_linked_without_touching_the_others(store):
+    store.sync_characters(fake_sources)
+    connection = sqlite3.connect(store.path)
+    connection.execute(
+        "INSERT INTO messages VALUES ('m5', 'c3', '2026-09-04T09:00:00+00:00', 'user', "
+        "'Marek returns', NULL, x'00')"
+    )
+    connection.commit()
+    connection.close()
+    before = store.characters_index.links()
+
+    # The everyday path: chat-1 is gone, and only the new memory is looked at.
+    assert store.sync_characters(lambda: ({}, {}, []), full=False) == 1
+    after = store.characters_index.links()
+    assert after.pop("m5") == ([], "none", "")
+    assert after == before
+
+
 def test_a_date_range_is_deleted_whole_and_narrowed_by_other_filters(store):
     store.sync_characters(fake_sources)
     # 1 September holds m1 (Sam, you) and m2 (Alex, AI); only the AI's goes.
