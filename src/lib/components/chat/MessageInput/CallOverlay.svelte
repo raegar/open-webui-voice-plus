@@ -265,6 +265,23 @@
 		silencePct = 0;
 	};
 
+	// ── Mute ─────────────────────────────────────────────────────────────────
+	// Muting pauses a recording already in progress, so what is said while muted is
+	// left out; what was said before it is still sent after unmuting.
+	const setMuted = (next: boolean) => {
+		if (next === isMuted) return;
+		isMuted = next;
+		showCountdown = false;
+		silencePct = 0;
+		if (!mediaRecorder) return;
+		try {
+			if (next && mediaRecorder.state === 'recording') mediaRecorder.pause();
+			else if (!next && mediaRecorder.state === 'paused') mediaRecorder.resume();
+		} catch (err) {
+			// A browser that cannot pause keeps recording, as it did before.
+		}
+	};
+
 	// ── Push to talk controls ────────────────────────────────────────────────
 	const setCallMode = (ptt: boolean) => {
 		if (ptt === pushToTalk || pttHolding) return;
@@ -272,8 +289,8 @@
 		try { localStorage.setItem(CALL_MODE_KEY, ptt ? 'ptt' : 'handsfree'); } catch {}
 		showCountdown = false;
 		silencePct = 0;
-		// Drop anything the other mode had started recording.
-		if (mediaRecorder && mediaRecorder.state === 'recording') {
+		// Drop anything the other mode had started recording (paused, if muted).
+		if (mediaRecorder && mediaRecorder.state !== 'inactive') {
 			confirmed = false;
 			mediaRecorder.stop();
 		} else {
@@ -431,7 +448,8 @@
 				} else if (hasSound && !isCalibrating) {
 					if (aboveThreshold) {
 						console.log('%c%s', 'color: green; font-size: 16px;', '🔊 Sound detected');
-						if (mediaRecorder && mediaRecorder.state !== 'recording') {
+						// 'paused' only happens while muted; starting a paused recorder throws.
+						if (mediaRecorder && mediaRecorder.state === 'inactive') {
 							mediaRecorder.start();
 						}
 						if (!hasStartedSpeaking) {
@@ -733,7 +751,10 @@
 			type="button"
 			class="text-xs tracking-widest transition-colors duration-500"
 			style="color: {loading ? 'rgba(255,255,255,0.8)' : assistantSpeaking ? 'rgba(255,255,255,0.8)' : isCalibrating ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.5)'}; letter-spacing:0.08em; text-transform:uppercase;"
-			on:click={() => { if (assistantSpeaking) stopAllAudio(); }}
+			on:click={() => {
+				if (assistantSpeaking) stopAllAudio();
+				else if (isMuted && !pushToTalk && !isCalibrating && !loading) setMuted(false);
+			}}
 		>
 			{#if pushToTalk && pttHolding}
 				Recording — let go to send
@@ -964,7 +985,8 @@
 	<div class="flex justify-center pb-2" style="visibility:{pushToTalk ? 'hidden' : 'visible'};">
 		<button
 			type="button"
-			on:click={() => { isMuted = !isMuted; }}
+			on:click={() => setMuted(!isMuted)}
+			aria-pressed={isMuted}
 			class="flex items-center gap-2 px-5 py-2.5 rounded-full transition-all"
 			style="background:{isMuted ? 'rgba(255,80,80,0.18)' : 'rgba(255,255,255,0.08)'};
 			       border:1px solid {isMuted ? 'rgba(255,80,80,0.45)' : 'rgba(255,255,255,0.12)'};"
