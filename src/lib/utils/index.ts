@@ -939,6 +939,13 @@ export const removeMarkdownCodeBlocks = (content: string) => {
 
 		const openingFence = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
 		if (openingFence) {
+			// A backtick fence cannot have a backtick in its info string: such a line is
+			// inline code, and treating it as a fence would drop every line after it.
+			if (openingFence[1][0] === '`' && line.slice(openingFence[0].length).includes('`')) {
+				textLines.push(line);
+				continue;
+			}
+
 			fence = {
 				marker: openingFence[1][0],
 				length: openingFence[1].length
