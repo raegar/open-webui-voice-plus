@@ -88,7 +88,7 @@ export const transcribeAudio = async (token: string, file: File, language?: stri
 			// A dropped connection or a non-JSON error page has no `detail`; without a
 			// fallback this returned null and the caller showed nothing at all.
 			error =
-				err?.detail ??
+				err?.detail ||
 				'The recording could not be transcribed. Check the connection and try again.';
 			console.error(err);
 			return null;

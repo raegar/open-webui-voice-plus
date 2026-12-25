@@ -653,7 +653,8 @@
 			failedAudio.delete(content);
 			try {
 				if ($settings?.showEmojiInCall ?? false) {
-					const e = await generateEmoji(localStorage.token, modelId, content, chatId);
+					// A failed emoji must not cost the sentence its voice.
+					const e = await generateEmoji(localStorage.token, modelId, content, chatId).catch((err) => { console.error(err); return null; });
 					if (e) { emojiCache.set(content, e); }
 				}
 				if ($settings.audio?.tts?.engine === 'browser-kokoro') {
