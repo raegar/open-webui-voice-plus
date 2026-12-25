@@ -32,6 +32,7 @@
 	let destroyed = false;       // set first thing in onDestroy; late callbacks check it
 	let model = null;
 	let loading = false;
+	let pendingTranscriptions = 0; // recordings sent for transcription and not yet answered
 	let confirmed = false;
 	let interrupted = false;
 	let assistantSpeaking = false;
@@ -208,23 +209,33 @@
 			const _mimeType = (mediaRecorder && typeof mediaRecorder !== 'boolean') ? mediaRecorder.mimeType : 'audio/webm';
 			audioChunks = [];
 			mediaRecorder = false;
+			// Taken and cleared now, not after transcription: the next recording is
+			// already starting and sets this flag for itself. Clearing it later threw
+			// that recording away if this one's transcription finished in between.
+			const shouldSend = confirmed;
+			confirmed = false;
 			if (_continue) { startRecording(); }
-			if (confirmed) {
+			if (shouldSend) {
+				pendingTranscriptions += 1;
 				loading = true;
 				emoji = null;
-				const screenshot = cameraStream ? takeScreenshot() : null;
-				const mimeType = _mimeType || 'audio/webm';
-				const audioBlob = new Blob(_audioChunks, { type: mimeType });
-				console.log('[recording]', { chunks: _audioChunks.length, bytes: audioBlob.size, mimeType });
-				if (audioBlob.size === 0) {
-					// The recorder produced no data, which usually means the microphone track
-					// had stopped. Don't upload it; the next startRecording gets a fresh stream.
-					toast.error('No audio was captured. Check the microphone and try again.');
-				} else {
-					await transcribeHandler(audioBlob, mimeType, screenshot);
+				try {
+					const screenshot = cameraStream ? takeScreenshot() : null;
+					const mimeType = _mimeType || 'audio/webm';
+					const audioBlob = new Blob(_audioChunks, { type: mimeType });
+					console.log('[recording]', { chunks: _audioChunks.length, bytes: audioBlob.size, mimeType });
+					if (audioBlob.size === 0) {
+						// The recorder produced no data, which usually means the microphone track
+						// had stopped. Don't upload it; the next startRecording gets a fresh stream.
+						toast.error('No audio was captured. Check the microphone and try again.');
+					} else {
+						await transcribeHandler(audioBlob, mimeType, screenshot);
+					}
+				} finally {
+					// Also on an error, or "Thinking..." would stay up for good.
+					pendingTranscriptions -= 1;
+					loading = pendingTranscriptions > 0;
 				}
-				confirmed = false;
-				loading = false;
 			}
 		} else {
 			audioChunks = [];
@@ -274,7 +285,9 @@
 
 	// ── Manual send (called by Send button) ─────────────────────────────────
 	const manualSend = () => {
-		if (isCalibrating || !mediaRecorder) return;
+		// Nothing recorded yet (Send pressed before speaking): stopping does nothing,
+		// and the flag below would be left set for some later recording.
+		if (isCalibrating || !mediaRecorder || mediaRecorder.state === 'inactive') return;
 		console.log('%c%s', 'color: blue; font-size: 20px;', '✉️ Manual send triggered');
 		confirmed = true;
 		mediaRecorder.stop();
@@ -322,7 +335,17 @@
 		pttPressedAt = Date.now();
 		hasStartedSpeaking = true;
 		stopAllAudio(); // pressing to talk interrupts the reply, like speaking does hands-free
-		mediaRecorder.start();
+		try {
+			mediaRecorder.start();
+		} catch (err) {
+			// The recorder cannot start, usually because its microphone track has ended.
+			// Left alone, every later press failed the same way; ask for a new one.
+			pttHolding = false;
+			hasStartedSpeaking = false;
+			mediaRecorder = false;
+			startRecording();
+			toast.error($i18n.t('Could not start recording, try again'));
+		}
 	};
 
 	const pttEnd = () => {
@@ -345,12 +368,24 @@
 		if (e.repeat) return;
 		unlockAudioElement(document.getElementById('audioElement') as HTMLAudioElement);
 		pttStart();
+		pttKeyHeld = pttHolding;
 	};
 
 	const onPttKeyUp = (e: KeyboardEvent) => {
+		if (e.code === 'Space') pttKeyHeld = false;
 		if (e.code !== 'Space' || !pttHolding) return;
 		e.preventDefault(); // or the focused button would be clicked on release
 		pttEnd();
+	};
+
+	// Space held when the window loses focus (Alt+Tab): the key-up never arrives, so
+	// the hold is ended here and what was said is sent. Holds on the talk button are
+	// left alone; they have their own pointerup and pointercancel.
+	let pttKeyHeld = false;
+	const onWindowBlur = () => {
+		if (!pttKeyHeld) return;
+		pttKeyHeld = false;
+		if (pttHolding) pttEnd();
 	};
 
 	// ── Core audio analysis — replaces the original analyseAudio ────────────
@@ -733,6 +768,7 @@
 		model = $models.find((m) => m.id === modelId);
 		window.addEventListener('keydown', onPttKeyDown);
 		window.addEventListener('keyup', onPttKeyUp);
+		window.addEventListener('blur', onWindowBlur);
 		startRecording();
 		eventTarget.addEventListener('chat:start', chatStartHandler);
 		eventTarget.addEventListener('chat', chatEventHandler);
@@ -759,6 +795,7 @@
 		if (noticeTimer) { clearTimeout(noticeTimer); noticeTimer = null; }
 		window.removeEventListener('keydown', onPttKeyDown);
 		window.removeEventListener('keyup', onPttKeyUp);
+		window.removeEventListener('blur', onWindowBlur);
 		analyserGeneration++;
 		if (analyserContext) { analyserContext.close().catch(() => {}); analyserContext = null; }
 		await stopAllAudio();
