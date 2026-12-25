@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
-import { marked } from 'marked';
+import { Marked, marked } from 'marked';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { processResponseContent, replaceTokens } from '$lib/utils';
@@ -10,6 +11,8 @@ import citationExtension from '$lib/utils/marked/citation-extension';
 import footnoteExtension from '$lib/utils/marked/footnote-extension';
 import { disableSingleTilde } from '$lib/utils/marked/strikethrough-extension';
 import { mentionExtension } from '$lib/utils/marked/mention-extension';
+
+import { setupMarked, setupMarkedForCopy } from './setup';
 
 const FENCE = '```';
 const lines = (...parts: string[]) => parts.join('\n');
@@ -328,26 +331,76 @@ const typesIn = (tokens: any[]): string[] =>
 		...(token.rows ?? []).flat().flatMap((cell) => typesIn(cell.tokens))
 	]);
 
+/** What each Markdown component used to run for itself, on a `marked` of its own here. */
+const registerAsEachMessageDid = (target: Marked) => {
+	const options = {
+		throwOnError: false,
+		breaks: true
+	};
+
+	target.use(markedKatexExtension(options));
+	target.use(markedExtension(options));
+	target.use(citationExtension(options));
+	target.use(footnoteExtension(options));
+	target.use(disableSingleTilde);
+	target.use({
+		extensions: [
+			mentionExtension({ triggerChar: '@' }),
+			mentionExtension({ triggerChar: '#' }),
+			mentionExtension({ triggerChar: '$' })
+		]
+	});
+};
+
+const registered = () => {
+	const extensions = marked.defaults.extensions as any;
+	return {
+		inline: extensions?.inline?.length ?? 0,
+		block: extensions?.block?.length ?? 0,
+		startInline: extensions?.startInline?.length ?? 0,
+		startBlock: extensions?.startBlock?.length ?? 0
+	};
+};
+
+const sourceOf = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+
+describe('setupMarked', () => {
+	it('registers the chat extensions once, however many messages are shown', () => {
+		expect(registered()).toEqual({ inline: 0, block: 0, startInline: 0, startBlock: 0 });
+
+		setupMarked();
+		// Inline: maths, citation, footnote and three kinds of mention. Block: maths, details.
+		const once = { inline: 6, block: 2, startInline: 6, startBlock: 2 };
+		expect(registered()).toEqual(once);
+		const del = (marked.defaults.tokenizer as any).del;
+		const sample = JSON.stringify(tokensFor(samples.emphasis + '\n\n' + samples.maths));
+
+		// One call per Markdown component on the page.
+		for (let i = 0; i < 200; i++) setupMarked();
+
+		expect(registered()).toEqual(once);
+		// Each registration used to wrap the strikethrough tokenizer once more.
+		expect((marked.defaults.tokenizer as any).del).toBe(del);
+		expect(JSON.stringify(tokensFor(samples.emphasis + '\n\n' + samples.maths))).toBe(sample);
+	});
+
+	it('adds nothing for a formatted copy once messages have been rendered', () => {
+		const before = registered();
+		for (let i = 0; i < 20; i++) setupMarkedForCopy();
+		expect(registered()).toEqual(before);
+	});
+
+	it('is the only place the chat registers extensions', () => {
+		const markdown = sourceOf('../../components/chat/Messages/Markdown.svelte');
+		expect(markdown).toContain('setupMarked();');
+		expect(markdown).not.toContain('marked.use(');
+		expect(sourceOf('../index.ts')).not.toContain('marked.use(');
+	});
+});
+
 describe('chat markdown tokens', () => {
 	beforeAll(() => {
-		// As Markdown.svelte registers them.
-		const options = {
-			throwOnError: false,
-			breaks: true
-		};
-
-		marked.use(markedKatexExtension(options));
-		marked.use(markedExtension(options));
-		marked.use(citationExtension(options));
-		marked.use(footnoteExtension(options));
-		marked.use(disableSingleTilde);
-		marked.use({
-			extensions: [
-				mentionExtension({ triggerChar: '@' }),
-				mentionExtension({ triggerChar: '#' }),
-				mentionExtension({ triggerChar: '$' })
-			]
-		});
+		setupMarked();
 	});
 
 	it('has samples that reach every extension', () => {
@@ -387,6 +440,31 @@ describe('chat markdown tokens', () => {
 
 	it('match the recorded output with default options', () => {
 		expect(digests()).toEqual(BASELINE.plain);
+	});
+
+	it('are the tokens a page got after rendering 50 messages the old way', () => {
+		const old = new Marked();
+		for (let i = 0; i < 50; i++) registerAsEachMessageDid(old);
+
+		for (const content of [...Object.values(samples), ...streamingPrefixes]) {
+			const processed = replaceTokens(processResponseContent(content), 'Marek', 'Alex');
+			expect(marked.lexer(processed)).toEqual(old.lexer(processed));
+		}
+	});
+
+	it('are the same when a formatted copy had put maths and details first', () => {
+		// Before, a formatted copy registered those two again in front of the rest, until
+		// the next message mounted. Now it adds nothing. The order never mattered: each
+		// inline tokenizer only matches at its own first character.
+		const copied = new Marked();
+		registerAsEachMessageDid(copied);
+		copied.use(markedKatexExtension({}));
+		copied.use(markedExtension({}));
+
+		for (const content of [...Object.values(samples), ...streamingPrefixes]) {
+			const processed = replaceTokens(processResponseContent(content), 'Marek', 'Alex');
+			expect(marked.lexer(processed)).toEqual(copied.lexer(processed));
+		}
 	});
 
 	it('match the recorded output once line breaks are on', () => {
