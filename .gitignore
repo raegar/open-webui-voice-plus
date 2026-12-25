@@ -15,7 +15,6 @@ __pycache__/
 *.py[cod]
 *$py.class
 .nvmrc
-CLAUDE.md
 # C extensions
 *.so
 
@@ -313,3 +312,7 @@ cypress/screenshots
 
 # sweet-mail-biscuits tool
 /sweet-mail-biscuits
+
+# Local setup notes and per-user agent settings: never committed
+/SETUP.md
+/.agents/
