@@ -1,5 +1,10 @@
 # Build custom Open WebUI with noise-adaptive voice
-FROM ghcr.io/open-webui/open-webui:main AS base
+#
+# The base is pinned by digest: upstream 0.8.12 (revision 9bd84258d, 2026-03-27).
+# Every patch below is written against that layout. The floating :main tag is
+# now many releases ahead, and building on it fails at the first assertion.
+# To move the base, change the digest and the version check together.
+FROM ghcr.io/open-webui/open-webui@sha256:b8095f79a6a8ffad8f830bdacc9b5b0aef805689b31bca0b065cc2424d3cfaeb AS base
 FROM node:20-slim AS builder
 WORKDIR /build
 # Copy local source (avoids git clone cache issues and allows local-only changes)
@@ -8,6 +13,8 @@ RUN npm install --legacy-peer-deps
 COPY . .
 RUN NODE_OPTIONS=--max-old-space-size=4096 APP_BUILD_HASH="$(date +%s)" npm run build
 FROM base
+RUN grep -q '"version": "0.8.12"' /app/package.json \
+    || { echo "Base image is not Open WebUI 0.8.12; the patches below assume that layout." >&2; exit 1; }
 COPY --from=builder /build/build /app/build
 # Python backend patches (not part of the npm build)
 COPY --from=builder /build/backend/open_webui/utils/middleware.py /app/backend/open_webui/utils/middleware.py
