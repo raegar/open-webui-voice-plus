@@ -1291,24 +1291,72 @@ def resolve_gm_model(models: dict, model_id: str, override: str = "") -> str:
     return base if base and base in models else model_id
 
 
+def _error_text(error: Any) -> str:
+    """A provider's error as one readable line."""
+    if isinstance(error, dict):
+        for key in ("message", "detail", "error"):
+            value = error.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:500]
+            if isinstance(value, dict):
+                return _error_text(value)
+        return json.dumps(error, ensure_ascii=False, default=str)[:500]
+    return str(error).strip()[:500]
+
+
 def _reply_parts(response: Any) -> tuple[str, str, int]:
+    """(content, the model's own reasoning, tokens) from a non-streamed completion.
+
+    Raises ValueError with a line a person can read when the provider refused the
+    call: that line is what the transcript and the Controls pane show.
+    """
+    body = getattr(response, "body", None)
+    if not isinstance(response, dict) and isinstance(body, (bytes, bytearray)):
+        # The provider answered with an HTTP error (out of credit, rate limit,
+        # context too long): Open WebUI hands back its response object, not a dict.
+        status = getattr(response, "status_code", None)
+        label = f"GM model error ({status})" if status else "GM model error"
+        text = bytes(body).decode("utf-8", "replace").strip()
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            raise ValueError(f"{label}: {_error_text(parsed)}")
+        raise ValueError(f"{label}: {text[:500] or 'no details given'}")
     if not isinstance(response, dict):
         raise ValueError(f"Unexpected GM response: {str(response)[:300]}")
     if response.get("error"):
-        raise ValueError(f"GM model error: {str(response['error'])[:500]}")
-    choices = response.get("choices") or []
-    if not choices:
+        raise ValueError(f"GM model error: {_error_text(response['error'])}")
+    choices = response.get("choices")
+    if not isinstance(choices, list) or not choices:
+        if response.get("detail"):
+            raise ValueError(f"GM model error: {_error_text(response['detail'])}")
         raise ValueError("GM model returned no choices")
-    message = choices[0].get("message") or {}
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    message = first.get("message") if isinstance(first.get("message"), dict) else {}
     content = message.get("content") or ""
+    if isinstance(content, list):
+        # Content given as parts: keep the text ones.
+        content = "".join(
+            part["text"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    if not isinstance(content, str):
+        content = ""
     model_reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+    if not isinstance(model_reasoning, str):
+        model_reasoning = ""
     think = re.findall(r"<think>(.*?)</think>", content, flags=re.S | re.I)
     if think:
         model_reasoning = (model_reasoning + "\n\n" + "\n\n".join(think)).strip()
         content = re.sub(r"<think>.*?</think>", "", content, flags=re.S | re.I)
-    usage = response.get("usage") or {}
-    tokens = usage.get("total_tokens") or 0
-    return content, model_reasoning if isinstance(model_reasoning, str) else "", int(tokens or 0)
+    usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
+    tokens = usage.get("total_tokens")
+    if isinstance(tokens, bool) or not isinstance(tokens, (int, float)) or tokens != tokens:
+        tokens = 0
+    return content, model_reasoning, max(0, int(min(tokens, 10**9)))
 
 
 # ---------------------------------------------------------------------------

@@ -910,3 +910,104 @@ def test_no_junk_value_in_a_plan_can_raise(field):
                 assert all(isinstance(d, str) for d in after.get("player_directives", []))
                 assert all(isinstance(s.get("known_by", []), list) for s in after.get("secrets", []))
     assert LIVED_IN["npcs"][0]["status"] == "on_stage"
+
+
+# --- What the provider said, as a line a person can read ---------------------------
+
+from open_webui.utils.game_master import _reply_parts  # noqa: E402
+
+
+class HttpError:
+    """Shaped like the response object Open WebUI returns for a provider's HTTP error."""
+
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.body = body.encode() if isinstance(body, str) else body
+
+
+def reply_error(response):
+    with pytest.raises(ValueError) as raised:
+        _reply_parts(response)
+    return str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "response, message",
+    [
+        (HttpError(429, '{"error": {"message": "Rate limit exceeded", "code": 429}}'),
+         "GM model error (429): Rate limit exceeded"),
+        (HttpError(402, '{"error": {"message": " Insufficient credits ", "metadata": {}}}'),
+         "GM model error (402): Insufficient credits"),
+        (HttpError(400, '{"detail": "Model not found"}'), "GM model error (400): Model not found"),
+        (HttpError(400, '{"error": "context length exceeded"}'),
+         "GM model error (400): context length exceeded"),
+        (HttpError(502, "Bad gateway\n"), "GM model error (502): Bad gateway"),
+        (HttpError(500, ""), "GM model error (500): no details given"),
+        (HttpError(500, b"\xff\xfe"), "GM model error (500): \ufffd\ufffd"),
+        (HttpError(503, '{"code": 503}'), 'GM model error (503): {"code": 503}'),
+        (HttpError(None, '["odd"]'), 'GM model error: ["odd"]'),
+        ({"error": {"message": "Rate limit exceeded"}}, "GM model error: Rate limit exceeded"),
+        ({"error": "overloaded"}, "GM model error: overloaded"),
+        ({"detail": "Model not found"}, "GM model error: Model not found"),
+        ({"choices": []}, "GM model returned no choices"),
+        ({"choices": "none"}, "GM model returned no choices"),
+        ({}, "GM model returned no choices"),
+    ],
+)
+def test_a_refused_call_is_reported_in_the_providers_own_words(response, message):
+    assert reply_error(response) == message
+
+
+def test_a_real_error_response_object_is_read_not_printed_as_an_address():
+    responses = pytest.importorskip("starlette.responses")
+    refused = responses.JSONResponse(
+        status_code=402, content={"error": {"message": "Insufficient credits", "code": 402}}
+    )
+    assert reply_error(refused) == "GM model error (402): Insufficient credits"
+    plain = responses.PlainTextResponse(status_code=504, content="Gateway timeout")
+    assert reply_error(plain) == "GM model error (504): Gateway timeout"
+    # Anything else is still named for what it is, cut short.
+    assert reply_error(object()).startswith("Unexpected GM response: <object object at")
+    assert reply_error(None) == "Unexpected GM response: None"
+
+
+def test_a_long_provider_error_is_cut_to_a_readable_length():
+    message = reply_error(HttpError(400, '{"error": {"message": "' + "x" * 5000 + '"}}'))
+    assert len(message) == len("GM model error (400): ") + 500
+
+
+def completion(**message):
+    return {"choices": [{"message": message}], "usage": {"total_tokens": 12}}
+
+
+def test_a_normal_reply_is_split_into_content_reasoning_and_tokens():
+    assert _reply_parts(completion(content="plan", reasoning="thought")) == ("plan", "thought", 12)
+    assert _reply_parts(completion(content="plan", reasoning_content="deep")) == ("plan", "deep", 12)
+    assert _reply_parts(completion(content="<think>a</think>b<THINK>c</THINK>")) == ("b", "a\n\nc", 12)
+    assert _reply_parts(completion(content="<think>a</think>b", reasoning="r")) == ("b", "r\n\na", 12)
+    assert _reply_parts({"choices": [{"message": {"content": "x"}}]}) == ("x", "", 0)
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        # Reasoning in a shape that is not text, next to a <think> block.
+        (completion(content="<think>a</think>b", reasoning=[{"text": "x"}]), ("b", "a", 12)),
+        (completion(content="b", reasoning={"summary": "x"}), ("b", "", 12)),
+        # Content given as parts.
+        (completion(content=[{"type": "text", "text": "hel"}, {"type": "image"}, "x",
+                             {"type": "text", "text": "lo"}]), ("hello", "", 12)),
+        # A model that spent its whole budget thinking.
+        (completion(content=None, reasoning="long thoughts"), ("", "long thoughts", 12)),
+        (completion(content=5), ("", "", 12)),
+        ({"choices": [{"message": None}]}, ("", "", 0)),
+        ({"choices": ["odd"]}, ("", "", 0)),
+        ({"choices": [{"message": {"content": "x"}}], "usage": "n/a"}, ("x", "", 0)),
+        ({"choices": [{"message": {"content": "x"}}], "usage": {"total_tokens": "many"}}, ("x", "", 0)),
+        ({"choices": [{"message": {"content": "x"}}], "usage": {"total_tokens": 7.0}}, ("x", "", 7)),
+        ({"choices": [{"message": {"content": "x"}}], "usage": {"total_tokens": -3}}, ("x", "", 0)),
+        ({"choices": [{"message": {"content": "x"}}], "usage": {"total_tokens": float("nan")}}, ("x", "", 0)),
+    ],
+)
+def test_an_oddly_shaped_reply_is_read_as_far_as_it_can_be(response, expected):
+    assert _reply_parts(response) == expected

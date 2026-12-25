@@ -449,6 +449,22 @@ def test_a_provider_failure_is_journalled_and_frees_the_chat(env):
     assert gm.is_running("chat") is False and not gm._lock("chat").locked()
 
 
+def test_a_refused_call_is_journalled_in_words_the_player_can_read(env, monkeypatch):
+    class Refused:
+        status_code = 402
+        body = b'{"error": {"message": "Insufficient credits", "code": 402}}'
+
+    env.replies.append(Refused())
+    assert run_pass(env, "a1") is None
+    assert env.table.entries[-1].error == "GM model error (402): Insufficient credits"
+
+    env.replies.append(Refused())
+    entry, scheduled = run_talk(env, "a1", "hello?", monkeypatch)
+    assert entry is None and scheduled == []
+    assert env.table.entries[-1].error == "GM model error (402): Insufficient credits"
+    assert gm.is_running("chat") is False
+
+
 def test_a_pass_counted_by_the_scheduler_is_not_counted_twice(env):
     env.replies += [plan_reply(), plan_reply()]
     gm._running["chat"] = 1
