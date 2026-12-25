@@ -409,6 +409,12 @@ def test_a_planless_reply_gets_one_repair_turn():
     assert repair[:2] == pass_messages
     assert repair[2] == {"role": "assistant", "content": "Sam is wavering; she should hold firm."}
     assert repair[3] == {"role": "user", "content": REPAIR_PROMPT}
+    # An empty reply is never sent back as an empty assistant turn.
+    for nothing in ("", "  \n", None):
+        assert build_repair_messages(pass_messages, nothing)[2] == {
+            "role": "assistant",
+            "content": "(I wrote no plan.)",
+        }
     # The recovered plan parses on its own.
     _, plan = parse_gm_reply('<gm_plan>{"note": "Sam: hold firm."}</gm_plan>')
     assert plan == {"note": "Sam: hold firm."}

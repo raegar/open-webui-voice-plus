@@ -1237,7 +1237,9 @@ def build_repair_messages(
     )
     return [
         *gm_messages,
-        {"role": "assistant", "content": reply},
+        # Never an empty assistant turn: some providers reject one outright, and it is
+        # what a model that spent its whole budget thinking leaves behind.
+        {"role": "assistant", "content": reply if _text(reply) else "(I wrote no plan.)"},
         {"role": "user", "content": request},
     ]
 
@@ -1737,7 +1739,9 @@ async def run_gm_pass(
                         gm_model,
                         build_repair_messages(
                             gm_messages,
-                            content,
+                            # With no reply at all, the end of the model's own thinking
+                            # is the reasoning the repair is asked to follow.
+                            content if _text(content) else model_reasoning[-6000:],
                             needs_opening=lacks_opening(plan),
                             needs_arc=lacks_arc(plan),
                         ),

@@ -404,6 +404,27 @@ def test_a_planless_reply_gets_exactly_one_repair_call(env):
     assert repair[3] == {"role": "user", "content": gm.REPAIR_PROMPT}
 
 
+def test_a_reply_that_was_all_thinking_gets_a_repair_that_follows_the_thinking(env):
+    thoughts = "x" * 7000 + " Sam should hold firm."
+    env.replies += [
+        {"choices": [{"message": {"content": None, "reasoning": thoughts}}]},
+        plan_reply(),
+    ]
+    entry = run_pass(env, "a1")
+    assistant = env.calls[1]["form"]["messages"][-2]
+    assert assistant == {"role": "assistant", "content": thoughts[-6000:]}
+    assert entry.note == "Sam: hold firm." and entry.model_reasoning == thoughts
+
+
+def test_a_reply_with_nothing_in_it_still_gets_a_valid_repair_request(env):
+    # No content and no reasoning returned: the assistant turn must not be empty.
+    env.replies += [{"choices": [{"message": {"content": "  "}}]}, plan_reply()]
+    assert run_pass(env, "a1").note == "Sam: hold firm."
+    messages = env.calls[1]["form"]["messages"]
+    assert messages[-2] == {"role": "assistant", "content": "(I wrote no plan.)"}
+    assert messages[-1] == {"role": "user", "content": gm.REPAIR_PROMPT}
+
+
 def test_two_planless_replies_are_journalled_as_a_failure(env):
     env.replies += [prose_reply(), prose_reply("Still thinking.")]
     assert run_pass(env, "a1", event_emitter=env.emitter) is None
