@@ -124,26 +124,35 @@
 
 	const imageUrl = (fileId: string) => `${WEBUI_API_BASE_URL}/files/${fileId}/content`;
 
+	// Counts the loads started, so an answer that arrives after a newer load began
+	// (the chat was switched, or another reload overtook it) is thrown away instead of
+	// showing one chat's roster in another.
+	let loadSeq = 0;
 	// A silent load refreshes the list where it stands. Only a load for a different
 	// chat swaps the list for a spinner, since that chat's roster is not known yet.
 	const load = async (id: string | null, silent = false) => {
+		const seq = ++loadSeq;
 		if (!silent) loading = true;
 		try {
 			const [lib, chatCharacters] = await Promise.all([
 				getVideoCharacterLibrary(localStorage.token),
 				id ? getChatVideoCharacters(localStorage.token, id) : Promise.resolve([])
 			]);
+			if (seq !== loadSeq) return;
 			library = lib;
 			attachedIds = chatCharacters.map((c) => c.id);
 			states = Object.fromEntries(chatCharacters.map((c) => [c.id, c.state ?? '']));
 			outfitIds = Object.fromEntries(chatCharacters.map((c) => [c.id, c.outfit?.id ?? '']));
 			loadError = '';
 		} catch (error) {
+			if (seq !== loadSeq) return;
 			// What was listed before stays on screen.
 			loadError = apiErrorText(error, $i18n.t('Could not load characters.'));
 			toast.error(loadError);
 		} finally {
-			if (!silent) loading = false;
+			// The newest load ends the spinner, whichever kind it was: a silent one may
+			// have overtaken the load that started it.
+			if (seq === loadSeq) loading = false;
 		}
 	};
 
@@ -153,6 +162,17 @@
 		loadedChatId = chatId;
 		stateDrafts = {};
 		void load(chatId);
+	}
+
+	// Characters picked before the first message are attached by the chat just after it
+	// is created, which is after the load above has asked for that chat's roster. The
+	// buffer emptying is the sign that those attaches are done, so read the roster again;
+	// otherwise the picks would read "Add" although the server has them.
+	let pendingCount = get(pendingChatCharacterIds).length;
+	$: if ($pendingChatCharacterIds.length !== pendingCount) {
+		const flushed = pendingCount > 0 && $pendingChatCharacterIds.length === 0;
+		pendingCount = $pendingChatCharacterIds.length;
+		if (flushed && chatId) void load(chatId, true);
 	}
 
 	// An attach, a detach or an automatic update bumps the version; reload quietly so
