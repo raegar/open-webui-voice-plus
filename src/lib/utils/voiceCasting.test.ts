@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { audioOwners, dialogueSpeakers, pruneUnspokenVoices } from './voiceCasting';
+import {
+	audioOwners,
+	dialogueSpeakers,
+	pruneUnspokenVoices,
+	removeAudioClaims,
+	splitSentences
+} from './voiceCasting';
 
 const brief = (definitions: string, description: string) => `subject_definitions:
 ${definitions}
@@ -96,5 +102,119 @@ describe('voice casting', () => {
 		);
 		const result = pruneUnspokenVoices(text, ['voice-ada', 'voice-ben']);
 		expect(result).toEqual({ brief: text, voiceIds: ['voice-ada', 'voice-ben'], dropped: 0 });
+	});
+});
+
+// The pruner once rebuilt each line from a pattern that only matched text ending in
+// punctuation followed by a space, so "<d>[English] words.</d>" lost everything
+// before the full stop. These pin the brief itself, not just the tags.
+describe('pruning keeps the brief whole', () => {
+	const cast = `- <Subject 1> (Alex): A woman in her thirties, approx. 1.85m tall. <Picture 1>. Voice: <Audio 1> (timbre and delivery only).
+- <Subject 2> (Sam): A tall man in his forties. <Picture 2>, <Picture 3>. His voice is <Audio 2>, providing timbre only.
+- <Subject 3> (Marek): A man in his early thirties with dark hair. <Picture 4>. No voice recording; a low, gravelly baritone.`;
+	const shots = `[Shot 1] <Subject 1> whispers <d>[English] Maybe we shouldn't. Not yet.</d>
+[Shot 2] At 00:06.000 <Subject 3> shouts <d>[English] Alex!</d> <Subject 2> steps back.`;
+
+	it('splits every line into pieces that join back to it', () => {
+		const text = `${brief(cast, shots)}\nWait...what? Yes. \n   \n`;
+		for (const line of text.split('\n')) {
+			expect(splitSentences(line).join('')).toBe(line);
+		}
+	});
+
+	it('keeps a spoken line, its speaker and its timestamp in one piece', () => {
+		const line = shots.split('\n')[1];
+		expect(splitSentences(line)).toEqual([line]);
+	});
+
+	it('keeps every spoken line, shot marker and timestamp when a voice is dropped', () => {
+		const text = brief(cast, shots);
+		const result = pruneUnspokenVoices(text, ['voice-a', 'voice-b']);
+		expect(result.voiceIds).toEqual(['voice-a']);
+		expect(result.dropped).toBe(1);
+		for (const line of shots.split('\n')) expect(result.brief).toContain(line);
+		expect(result.brief).toContain('approx. 1.85m tall.');
+		expect(result.brief.match(/<d>/g)).toHaveLength(2);
+		expect(result.brief.match(/<\/d>/g)).toHaveLength(2);
+		expect(result.brief).not.toContain('<Audio 2>');
+		// Every line that never mentioned a recording comes through untouched.
+		const outputLines = result.brief.split('\n');
+		for (const line of text.split('\n').filter((item) => !/<Audio\s*\d+>/.test(item))) {
+			expect(outputLines).toContain(line);
+		}
+		// And the only thing taken from the silent character is the sentence about his voice.
+		expect(outputLines).toContain(
+			'- <Subject 2> (Sam): A tall man in his forties. <Picture 2>, <Picture 3>.'
+		);
+	});
+
+	it('changes nothing but the tag numbers when the first voice is the one dropped', () => {
+		const text = brief(cast, `[Shot 1] <Subject 2> says <d>[English] Not now. Later.</d>`);
+		const result = pruneUnspokenVoices(text, ['voice-a', 'voice-b']);
+		expect(result.voiceIds).toEqual(['voice-b']);
+		expect(result.brief).toContain('[Shot 1] <Subject 2> says <d>[English] Not now. Later.</d>');
+		expect(result.brief).toContain('His voice is <Audio 1>, providing timbre only.');
+		expect(result.brief).toContain(
+			'- <Subject 1> (Alex): A woman in her thirties, approx. 1.85m tall. <Picture 1>.\n'
+		);
+	});
+
+	it('takes only the tag out of a sentence that carries a spoken line', () => {
+		const text = brief(
+			cast,
+			`[Shot 1] <Subject 1> says <d>[English] No. Not now.</d> while <Subject 2>, heard as <Audio 2>, stays silent. He leaves.`
+		);
+		const result = pruneUnspokenVoices(text, ['voice-a', 'voice-b']);
+		expect(result.brief).toContain(
+			'[Shot 1] <Subject 1> says <d>[English] No. Not now.</d> while <Subject 2>, heard as, stays silent. He leaves.'
+		);
+	});
+
+	it('keeps a subject whose pictures and recording share one sentence', () => {
+		const text = brief(
+			`- <Subject 1> (Alex): a woman shown in <Picture 1>, voiced by <Audio 1>.
+- <Subject 2> (Sam): a man shown in <Picture 2>, voiced by <Audio 2>.`,
+			`[Shot 1] <Subject 2> says <d>[English] Not now.</d>`
+		);
+		const result = pruneUnspokenVoices(text, ['voice-a', 'voice-b']);
+		expect(result.voiceIds).toEqual(['voice-b']);
+		expect(result.brief).toContain(
+			'- <Subject 1> (Alex): a woman shown in <Picture 1>, voiced by.'
+		);
+		expect(result.brief).toContain(
+			'- <Subject 2> (Sam): a man shown in <Picture 2>, voiced by <Audio 1>.'
+		);
+	});
+
+	it('keeps the opening of a subject entry that names the dropped recording', () => {
+		const text = brief(
+			`- <Subject 1> (Alex): A woman voiced by <Audio 1>. She wears a grey coat.
+- <Subject 2> (Sam): A man. His voice is <Audio 2>.`,
+			`[Shot 1] <Subject 2> says <d>[English] Not now.</d>`
+		);
+		const result = pruneUnspokenVoices(text, ['voice-a', 'voice-b']);
+		expect(result.brief).toContain(
+			'- <Subject 1> (Alex): A woman voiced by. She wears a grey coat.'
+		);
+		expect(result.brief).toContain('- <Subject 2> (Sam): A man. His voice is <Audio 1>.');
+	});
+
+	it('leaves the brief whole when a recording is attached but never cited', () => {
+		const text = `subject_definitions:
+- <Subject 1>: A woman. <Picture 1>.
+
+detailed_description:
+[Shot 1] <Subject 1> says <d>[English] Hello.</d>`;
+		expect(pruneUnspokenVoices(text, ['voice-a'])).toEqual({
+			brief: text,
+			voiceIds: [],
+			dropped: 1
+		});
+	});
+
+	it('leaves text with no recording tags exactly as written', () => {
+		const text =
+			'[0s-3s] A woman walks at 1.5 m/s. She says "Hello there." Rain falls.\n[3s-5s] She stops.';
+		expect(removeAudioClaims(text, () => true)).toBe(text);
 	});
 });

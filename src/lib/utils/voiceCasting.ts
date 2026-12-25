@@ -11,6 +11,53 @@ const AUDIO_TAG = /<Audio\s*(\d+)>/gi;
 const tagNumbers = (text: string, pattern: RegExp) =>
 	[...text.matchAll(pattern)].map((match) => Number(match[1]));
 
+/**
+ * Splits a line into sentences without losing a character: the pieces always join
+ * back to the line. A sentence ends at ., ! or ? followed by whitespace, and that
+ * whitespace opens the next piece. Punctuation inside <d>...</d> never ends a
+ * sentence, so a spoken line stays in one piece with the words that introduce it,
+ * and the dot in a timestamp such as 00:06.000 is not followed by a space.
+ */
+export const splitSentences = (line: string): string[] => {
+	const spoken = [...line.matchAll(/<d>[\s\S]*?(?:<\/d>|$)/gi)].map((match) => {
+		const from = match.index ?? 0;
+		return [from, from + match[0].length];
+	});
+	const pieces: string[] = [];
+	let start = 0;
+	for (const match of line.matchAll(/[.!?]+(?=\s)/g)) {
+		const at = match.index ?? 0;
+		if (spoken.some(([from, to]) => at >= from && at < to)) continue;
+		pieces.push(line.slice(start, at + match[0].length));
+		start = at + match[0].length;
+	}
+	if (start < line.length || pieces.length === 0) pieces.push(line.slice(start));
+	return pieces;
+};
+
+// A sentence that carries a spoken line, opens a shot, cites a reference picture or
+// opens a subject's entry ("- <Subject 2> (Sam): ...") holds the brief together, so
+// it is never removed whole: only the recording's tag is taken out of it.
+const STRUCTURAL =
+	/<\/?d>|\[Shot\s*\d+\]|<Picture\s*\d+>|^\s*(?:[-*\u2022]\s*)?<Subject\s*\d+>\s*(?:\([^)]*\))?\s*:/i;
+
+/** Removes the sentences that cite a recording `dropped` says is gone. */
+export const removeAudioClaims = (text: string, dropped: (audio: number) => boolean): string =>
+	text
+		.split('\n')
+		.map((line) =>
+			splitSentences(line)
+				.map((sentence) => {
+					if (!tagNumbers(sentence, AUDIO_TAG).some(dropped)) return sentence;
+					if (!STRUCTURAL.test(sentence)) return '';
+					return sentence.replace(/\s*<Audio\s*(\d+)>/gi, (tag, number) =>
+						dropped(Number(number)) ? '' : tag
+					);
+				})
+				.join('')
+		)
+		.join('\n');
+
 const subjectDefinitions = (brief: string) => {
 	const start = brief.search(/subject_definitions\s*:/i);
 	if (start < 0) return '';
@@ -89,23 +136,14 @@ export const pruneUnspokenVoices = (
 	keep.forEach((kept, index) => {
 		if (kept) renumber.set(index + 1, renumber.size + 1);
 	});
-	const droppedTag = (sentence: string) =>
-		tagNumbers(sentence, AUDIO_TAG).some((audio) => !renumber.has(audio));
 	const silenced = keep
 		.map((kept, index) => (kept ? undefined : owners.get(index + 1)))
 		.filter((subject): subject is number => subject !== undefined);
 
-	const rewritten = brief
-		.split('\n')
-		.map((line) =>
-			(line.match(/[^.!?]*(?:[.!?]+(?=\s|$)|$)/g) ?? [line])
-				.filter((sentence) => !droppedTag(sentence))
-				.join('')
-				.replace(AUDIO_TAG, (tag, number) =>
-					renumber.has(Number(number)) ? `<Audio ${renumber.get(Number(number))}>` : tag
-				)
+	const rewritten = removeAudioClaims(brief, (audio) => !renumber.has(audio))
+		.replace(AUDIO_TAG, (tag, number) =>
+			renumber.has(Number(number)) ? `<Audio ${renumber.get(Number(number))}>` : tag
 		)
-		.join('\n')
 		.trimEnd();
 	const note = silenced.length
 		? `\n\n${silenced.map((subject) => `<Subject ${subject}>`).join(' and ')} ${silenced.length > 1 ? 'do' : 'does'} not speak in this clip. Every line of dialogue belongs to the speaker named beside it.`
