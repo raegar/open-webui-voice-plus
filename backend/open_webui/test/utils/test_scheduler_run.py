@@ -94,6 +94,10 @@ def world(monkeypatch):
         announced.append(SimpleNamespace(title=chat_title, message_id=message_id, text=text, saved=saved))
 
     monkeypatch.setattr(scheduler, "_announce", announce)
+    # Module state must not leak from one test's event loop into the next.
+    monkeypatch.setattr(scheduler, "_chat_locks", {})
+    monkeypatch.setattr(scheduler, "_running", set())
+    monkeypatch.setattr(scheduler, "_tasks", set())
     app = SimpleNamespace(
         state=SimpleNamespace(MODELS={"mock-echo": {"name": "Mock"}}, redis=None)
     )
@@ -480,6 +484,62 @@ async def test_the_announcement_is_an_incoming_message_event_with_a_preview(monk
     assert event["type"] == "chat:message:incoming"
     assert event["data"]["done"] is True and event["data"]["title"] == "Morning"
     assert len(event["data"]["content"]) == scheduler.ANNOUNCE_PREVIEW_CHARS
+
+
+@pytest.mark.anyio
+async def test_a_job_is_not_started_twice_at_once(world, monkeypatch):
+    release = asyncio.Event()
+
+    async def wait_for_release(form_data):
+        await release.wait()
+        return answer()
+
+    model_call(world, monkeypatch, wait_for_release)
+    assert scheduler.start_job(world.app, world.job) is True
+    assert scheduler.start_job(world.app, world.job) is False
+    await asyncio.sleep(0.01)
+    assert scheduler.start_job(world.app, world.job) is False
+
+    release.set()
+    await asyncio.gather(*scheduler._tasks)
+    await asyncio.sleep(0)  # let the done callbacks run
+    assert not scheduler._running and not scheduler._tasks
+    assert len(world.calls) == 1
+    exchange(world)
+
+    assert scheduler.start_job(world.app, world.job) is True
+    await asyncio.gather(*scheduler._tasks)
+    assert len(world.calls) == 2
+
+
+@pytest.mark.anyio
+async def test_two_jobs_for_one_chat_run_one_after_the_other(world, monkeypatch):
+    release = asyncio.Event()
+
+    async def wait_for_release(form_data):
+        await release.wait()
+        return answer(f"Reply to: {form_data['messages'][-1]['content']}")
+
+    model_call(world, monkeypatch, wait_for_release)
+    second = SimpleNamespace(**{**vars(world.job), "id": "j2", "prompt": "And the weather?"})
+    assert scheduler.start_job(world.app, world.job) is True
+    assert scheduler.start_job(world.app, second) is True
+    await asyncio.sleep(0.01)
+    assert len(world.calls) == 1  # the second waits for the first to finish
+
+    release.set()
+    await asyncio.gather(*scheduler._tasks)
+    chat = world.chats.rows["c1"].chat
+    assert_sound(chat)
+    assert [m["content"] for m in chat["messages"]] == [
+        "Hello", "Hi Alex",
+        "Good morning", "Reply to: Good morning",
+        "And the weather?", "Reply to: And the weather?",
+    ]
+    # The second run's model call saw the first run's exchange.
+    assert [m["content"] for m in world.calls[1]["messages"]][-3:] == [
+        "Good morning", "Reply to: Good morning", "And the weather?",
+    ]
 
 
 @pytest.mark.anyio

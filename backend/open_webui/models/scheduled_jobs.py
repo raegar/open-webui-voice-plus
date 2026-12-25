@@ -6,6 +6,7 @@ from open_webui.internal.db import Base, get_db
 from pydantic import BaseModel
 from sqlalchemy import BigInteger, Boolean, Column, Integer, String, Text
 from open_webui.internal.db import engine
+from open_webui.utils.schedule_rules import runs_on
 
 
 class ScheduledJob(Base):
@@ -56,23 +57,8 @@ class ScheduledJobForm(BaseModel):
     enabled: bool = True
 
 
-def _is_due(job: ScheduledJobModel, hour: int, minute: int, weekday: int) -> bool:
-    """Return True if this job should fire at the given hour/minute/weekday."""
-    if job.hour != hour or job.minute != minute:
-        return False
-    schedule = job.schedule.lower().strip()
-    if schedule == "daily":
-        return True
-    if schedule == "weekdays":
-        return weekday < 5
-    if schedule == "weekends":
-        return weekday >= 5
-    # Comma-separated day numbers, e.g. "0,2,4"
-    try:
-        days = {int(d.strip()) for d in schedule.split(",")}
-        return weekday in days
-    except ValueError:
-        return False
+class ScheduledJobEnabledForm(BaseModel):
+    enabled: bool
 
 
 class ScheduledJobsTable:
@@ -121,6 +107,18 @@ class ScheduledJobsTable:
             db.refresh(job)
             return ScheduledJobModel.model_validate(job)
 
+    def set_enabled(self, id: str, enabled: bool) -> Optional[ScheduledJobModel]:
+        """Switch a job on or off without touching (or checking) its other fields."""
+        with get_db() as db:
+            job = db.query(ScheduledJob).filter_by(id=id).first()
+            if not job:
+                return None
+            job.enabled = enabled
+            job.updated_at = int(time.time())
+            db.commit()
+            db.refresh(job)
+            return ScheduledJobModel.model_validate(job)
+
     def set_last_run(self, id: str) -> None:
         with get_db() as db:
             job = db.query(ScheduledJob).filter_by(id=id).first()
@@ -146,7 +144,7 @@ class ScheduledJobsTable:
                 .all()
             )
             models = [ScheduledJobModel.model_validate(j) for j in candidates]
-            return [j for j in models if _is_due(j, hour, minute, weekday)]
+            return [j for j in models if runs_on(j.schedule, weekday)]
 
 
 ScheduledJobs = ScheduledJobsTable()

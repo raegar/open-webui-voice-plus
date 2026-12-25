@@ -37,6 +37,31 @@ RUN_TIMEOUT_SECONDS = 1800
 ANNOUNCE_PREVIEW_CHARS = 2000
 
 
+# Jobs in flight, by id, so one job is never started twice at once, and their
+# tasks, because asyncio itself only holds tasks weakly.
+_running: set[str] = set()
+_tasks: set[asyncio.Task] = set()
+# One run at a time per chat: a second job for the same chat waits and then
+# continues after the first one's reply instead of beside it.
+_chat_locks: dict[str, asyncio.Lock] = {}
+
+
+def start_job(app, job: ScheduledJobModel) -> bool:
+    """Start a job in the background unless it is already running."""
+    if job.id in _running:
+        return False
+    _running.add(job.id)
+    task = asyncio.create_task(run_scheduled_job(app, job))
+    _tasks.add(task)
+
+    def _done(finished, job_id=job.id):
+        _tasks.discard(finished)
+        _running.discard(job_id)
+
+    task.add_done_callback(_done)
+    return True
+
+
 async def scheduler_loop(app):
     """Background task that fires due scheduled jobs once per minute."""
     log.info("Scheduled job runner started")
@@ -49,8 +74,10 @@ async def scheduler_loop(app):
         try:
             due = ScheduledJobs.get_due_jobs(now.hour, now.minute, now.weekday())
             for job in due:
-                log.info("Firing scheduled job %s", job.id)
-                asyncio.create_task(run_scheduled_job(app, job))
+                if start_job(app, job):
+                    log.info("Firing scheduled job %s", job.id)
+                else:
+                    log.warning("Scheduled job %s is still running; not started again", job.id)
         except Exception as e:
             log.exception(f"Scheduler error: {e}")
 
@@ -58,7 +85,8 @@ async def scheduler_loop(app):
 async def run_scheduled_job(app, job: ScheduledJobModel):
     """Run one scheduled job: add its prompt to the chat and save the model's reply."""
     try:
-        await _run(app, job)
+        async with _chat_locks.setdefault(job.chat_id, asyncio.Lock()):
+            await _run(app, job)
     except Exception:
         log.exception("Scheduled job %s failed", job.id)
     finally:
