@@ -133,6 +133,20 @@ def _resolve_regeneration_prompt(form_data: CreateVideoForm, user) -> Optional[s
 
 
 IMAGE_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
+# Written out rather than asked of the mimetypes module, whose answers depend on
+# the Python version and on whether the system ships a mime.types file. Its own
+# table has no extension for WebP, OGG, FLAC or WebM audio, and reads .webm as video.
+IMAGE_TYPES_BY_EXTENSION = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+IMAGE_EXTENSION_BY_TYPE = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+}
 
 
 def _frame_from_bytes(
@@ -143,7 +157,7 @@ def _frame_from_bytes(
             status_code=400,
             detail=f"{role} must be no larger than 25 MB",
         )
-    extension = mimetypes.guess_extension(content_type) or ".png"
+    extension = IMAGE_EXTENSION_BY_TYPE.get(content_type, ".png")
     return image_data, f"{role.lower().replace(' ', '-')}{extension}", content_type
 
 
@@ -174,14 +188,22 @@ def _owned_file(user, file_id: str, role: str):
     return file_item
 
 
-def _read_owned_file(user, file_id: str, role: str) -> tuple[bytes, str]:
-    """Bytes and content type of a file the caller uploaded earlier."""
+def _read_owned_file(
+    user, file_id: str, role: str, by_extension: dict[str, str]
+) -> tuple[bytes, str]:
+    """Bytes and content type of a file the caller uploaded earlier.
+
+    by_extension is the table for the kind of file wanted, so that an extension
+    two kinds share is read as the one asked for: a .webm voice is audio here,
+    though a general lookup calls it video.
+    """
     file_item = _owned_file(user, file_id, role)
     meta = file_item.meta if isinstance(file_item.meta, dict) else {}
     # By extension first, as the file content route serves it, which is what the
     # studio used to read and upload back.
     content_type = (
-        mimetypes.guess_type(file_item.filename or "")[0]
+        by_extension.get(Path(file_item.filename or "").suffix.lower())
+        or mimetypes.guess_type(file_item.filename or "")[0]
         or meta.get("content_type")
         or ""
     ).split(";", 1)[0].strip().lower()
@@ -196,7 +218,7 @@ def _read_owned_file(user, file_id: str, role: str) -> tuple[bytes, str]:
 
 
 def _load_frame_file(user, file_id: str, role: str) -> tuple[bytes, str, str]:
-    data, content_type = _read_owned_file(user, file_id, role)
+    data, content_type = _read_owned_file(user, file_id, role, IMAGE_TYPES_BY_EXTENSION)
     if content_type == "image/jpg":
         content_type = "image/jpeg"
     if content_type not in IMAGE_CONTENT_TYPES:
@@ -249,6 +271,27 @@ AUDIO_CONTENT_TYPES = {
     "audio/flac",
     "audio/webm",
 }
+AUDIO_TYPES_BY_EXTENSION = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".flac": "audio/flac",
+    ".webm": "audio/webm",
+}
+AUDIO_EXTENSION_BY_TYPE = {
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/m4a": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
+    "audio/webm": ".webm",
+}
 
 
 def _load_audio_data_url(value: str, index: int) -> tuple[bytes, str, str]:
@@ -271,7 +314,9 @@ def _load_audio_data_url(value: str, index: int) -> tuple[bytes, str, str]:
 
 
 def _load_audio_file(user, file_id: str, index: int) -> tuple[bytes, str, str]:
-    audio_data, content_type = _read_owned_file(user, file_id, f"Voice reference {index}")
+    audio_data, content_type = _read_owned_file(
+        user, file_id, f"Voice reference {index}", AUDIO_TYPES_BY_EXTENSION
+    )
     if content_type not in AUDIO_CONTENT_TYPES:
         raise HTTPException(
             status_code=400,
@@ -285,11 +330,7 @@ def _audio_from_bytes(
 ) -> tuple[bytes, str, str]:
     if not audio_data or len(audio_data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Voice reference must be under 25 MB")
-    extension = mimetypes.guess_extension(content_type) or ".wav"
-    if content_type in {"audio/mpeg", "audio/mp3"}:
-        extension = ".mp3"
-    elif content_type in {"audio/m4a", "audio/x-m4a", "audio/mp4"}:
-        extension = ".m4a"
+    extension = AUDIO_EXTENSION_BY_TYPE.get(content_type, ".wav")
     return audio_data, f"voice-{index}{extension}", content_type
 
 

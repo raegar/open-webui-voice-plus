@@ -1,6 +1,5 @@
 import asyncio
 import hashlib
-import mimetypes
 import time
 from pathlib import Path, PurePosixPath
 from typing import Awaitable, Callable, Optional, Sequence
@@ -561,6 +560,34 @@ def find_video_output(history_entry: dict) -> Optional[dict]:
     return None
 
 
+# By the output's own extension: ComfyUI takes the type it sends from its host's
+# file associations and falls back to application/octet-stream.
+OUTPUT_TYPES_BY_EXTENSION = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def output_content_type(response, filename: str, family: str, default: str) -> str:
+    """The type to store a downloaded output under. family is "video" or "image".
+
+    What ComfyUI declares is used when it is of the right family. Otherwise the
+    file name decides: a clip stored under any other type would never be listed in
+    the studio's history, which only shows video files.
+    """
+    declared = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if declared.startswith(f"{family}/"):
+        return declared
+    by_name = OUTPUT_TYPES_BY_EXTENSION.get(PurePosixPath(filename).suffix.lower(), "")
+    return by_name if by_name.startswith(f"{family}/") else default
+
+
 def _execution_error(history_entry: dict) -> Optional[str]:
     status = history_entry.get("status", {})
     for message in reversed(status.get("messages", [])):
@@ -805,7 +832,7 @@ class ComfyUIVideoClient:
         )
         response = await self._request("GET", f"/view?{query}")
         _raise_for_comfyui(response, "ComfyUI could not return the finished video")
-        content_type = response.headers.get("content-type") or mimetypes.guess_type(
-            output["filename"]
-        )[0] or "video/mp4"
+        content_type = output_content_type(
+            response, output["filename"], "video", "video/mp4"
+        )
         return response.content, output["filename"], content_type

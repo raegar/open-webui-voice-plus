@@ -302,3 +302,61 @@ def test_a_render_that_outlasts_the_timeout_says_so():
     with pytest.raises(ComfyUIVideoError) as raised:
         generate(client)
     assert "did not finish within 0 seconds" in str(raised.value)
+
+
+def finished(filename, declared_type):
+    """A ComfyUI whose render is already done, serving it with the given type."""
+    entry = {
+        "outputs": {"9": {"images": [{"filename": filename, "subfolder": "", "type": "output"}]}},
+        "status": {"completed": True, "status_str": "success"},
+    }
+
+    def handler(method, url, kwargs):
+        if url.endswith("/free"):
+            return FakeResponse({})
+        if url.endswith("/prompt"):
+            return FakeResponse({"prompt_id": "p"})
+        if "/history/" in url:
+            return FakeResponse({"p": entry})
+        if "/view?" in url:
+            return FakeResponse(content=b"bytes", content_type=declared_type)
+        raise AssertionError(url)
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "filename, declared_type, stored_type",
+    [
+        ("clip.mp4", "video/mp4", "video/mp4"),
+        ("clip.mp4", "video/mp4; charset=binary", "video/mp4"),
+        ("clip.mp4", "Video/MP4", "video/mp4"),
+        # ComfyUI falls back to this when its host has no association for the file.
+        ("clip.mp4", "application/octet-stream", "video/mp4"),
+        ("clip.webm", "application/octet-stream", "video/webm"),
+        ("clip.mov", "", "video/quicktime"),
+        ("clip.mkv", None, "video/x-matroska"),
+        # What it declares wins when it is a video type at all.
+        ("clip.mp4", "video/webm", "video/webm"),
+    ],
+)
+def test_a_downloaded_clip_is_always_stored_as_a_video(filename, declared_type, stored_type):
+    """History lists only files whose type starts with video/, so a clip stored
+    under anything else would never be seen again."""
+    client, _ = make_client(finished(filename, declared_type))
+    assert generate(client) == (b"bytes", filename, stored_type)
+
+
+@pytest.mark.parametrize(
+    "filename, declared_type, stored_type",
+    [
+        ("portrait.png", "image/png", "image/png"),
+        ("portrait.png", "application/octet-stream", "image/png"),
+        ("portrait.jpg", "", "image/jpeg"),
+        ("portrait.webp", "binary/octet-stream", "image/webp"),
+    ],
+)
+def test_a_downloaded_portrait_is_always_stored_as_a_picture(filename, declared_type, stored_type):
+    client, _ = make_client(finished(filename, declared_type))
+    result = asyncio.run(generate_portrait(client, "a portrait", 1))
+    assert result == (b"bytes", filename, stored_type)

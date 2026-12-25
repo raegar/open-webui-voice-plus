@@ -16,7 +16,6 @@ res_multistep / simple, AuraFlow shift 3, text encoder type lumina2. Measured
 """
 
 import logging
-import mimetypes
 import re
 import time
 from pathlib import PurePosixPath
@@ -28,6 +27,7 @@ from open_webui.utils.videos.comfyui import (
     ComfyUIVideoError,
     _execution_error,
     _raise_for_comfyui,
+    output_content_type,
 )
 
 log = logging.getLogger(__name__)
@@ -212,10 +212,8 @@ async def generate_portrait(
         )
         response = await client._request("GET", f"/view?{query}")
         _raise_for_comfyui(response, "ComfyUI could not return the portrait")
-        content_type = (
-            response.headers.get("content-type")
-            or mimetypes.guess_type(output["filename"])[0]
-            or "image/png"
+        content_type = output_content_type(
+            response, output["filename"], "image", "image/png"
         )
         return response.content, output["filename"], content_type
     finally:

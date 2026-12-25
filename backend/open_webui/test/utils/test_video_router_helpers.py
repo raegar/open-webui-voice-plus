@@ -302,11 +302,14 @@ def test_a_frame_data_url_becomes_bytes_a_role_filename_and_its_type():
         "first-frame.png",
         "image/png",
     )
-    data, filename, content_type = videos._load_frame_data_url(
+    assert videos._load_frame_data_url(
         data_url("IMAGE/JPEG", b"jpg"), "Reference image 2"
+    ) == (b"jpg", "reference-image-2.jpg", "image/jpeg")
+    assert videos._load_frame_data_url(data_url("image/webp", b"webp"), "Last frame") == (
+        b"webp",
+        "last-frame.webp",
+        "image/webp",
     )
-    assert (data, content_type) == (b"jpg", "image/jpeg")
-    assert filename.startswith("reference-image-2.")
 
 
 @pytest.mark.parametrize(
@@ -350,11 +353,15 @@ def test_an_empty_frame_is_refused_with_the_size_message():
     "content_type, extension",
     [
         ("audio/wav", ".wav"),
+        ("audio/x-wav", ".wav"),
         ("audio/mpeg", ".mp3"),
         ("audio/mp3", ".mp3"),
         ("audio/mp4", ".m4a"),
         ("audio/m4a", ".m4a"),
         ("audio/x-m4a", ".m4a"),
+        ("audio/ogg", ".ogg"),
+        ("audio/flac", ".flac"),
+        ("audio/webm", ".webm"),
     ],
 )
 def test_a_voice_is_named_with_the_extension_its_decoder_needs(content_type, extension):
@@ -389,6 +396,132 @@ def test_an_empty_or_oversized_voice_is_refused():
     too_long = "data:audio/wav;base64," + "A" * 36_000_000
     assert rejected(videos._load_audio_data_url, too_long, 1) == (
         "Voice reference must be under 25 MB"
+    )
+
+
+def test_every_accepted_type_has_an_extension_and_every_extension_an_accepted_type():
+    assert set(videos.IMAGE_EXTENSION_BY_TYPE) == videos.IMAGE_CONTENT_TYPES
+    assert set(videos.AUDIO_EXTENSION_BY_TYPE) == videos.AUDIO_CONTENT_TYPES
+    assert set(videos.IMAGE_TYPES_BY_EXTENSION.values()) <= videos.IMAGE_CONTENT_TYPES
+    assert set(videos.AUDIO_TYPES_BY_EXTENSION.values()) <= videos.AUDIO_CONTENT_TYPES
+    # Reading a file's type and naming an upload of that type agree with each other.
+    for table, back in (
+        (videos.IMAGE_EXTENSION_BY_TYPE, videos.IMAGE_TYPES_BY_EXTENSION),
+        (videos.AUDIO_EXTENSION_BY_TYPE, videos.AUDIO_TYPES_BY_EXTENSION),
+    ):
+        for extension in table.values():
+            assert table[back[extension]] == extension
+
+
+@pytest.fixture
+def library(monkeypatch, tmp_path):
+    """Files the caller owns, by id: add(name, recorded_type) stores one."""
+    files = {}
+
+    def add(filename, recorded_type=None, owner="user-1", data=b"stored bytes"):
+        path = tmp_path / f"{len(files)}-{filename}"
+        path.write_bytes(data)
+        file_id = f"file-{len(files)}"
+        files[file_id] = SimpleNamespace(
+            user_id=owner,
+            filename=filename,
+            path=str(path),
+            meta={"content_type": recorded_type} if recorded_type else None,
+        )
+        return file_id
+
+    monkeypatch.setattr(
+        videos, "Files", SimpleNamespace(get_file_by_id=lambda file_id: files.get(file_id))
+    )
+    monkeypatch.setattr(videos, "Storage", SimpleNamespace(get_file=lambda path: path))
+    return add
+
+
+@pytest.mark.parametrize(
+    "filename, recorded_type, expected_type, upload_name",
+    [
+        # WebM is a video to a general lookup; as a voice it is audio.
+        ("voice.webm", "video/webm", "audio/webm", "voice-1.webm"),
+        ("Voice.WAV", None, "audio/wav", "voice-1.wav"),
+        ("voice.mp3", None, "audio/mpeg", "voice-1.mp3"),
+        ("voice.m4a", None, "audio/mp4", "voice-1.m4a"),
+        ("voice.ogg", None, "audio/ogg", "voice-1.ogg"),
+        ("voice.oga", None, "audio/ogg", "voice-1.ogg"),
+        ("voice.flac", None, "audio/flac", "voice-1.flac"),
+        # No extension the table knows: the type recorded at upload decides.
+        ("recording", "audio/mpeg; codecs=mp3", "audio/mpeg", "voice-1.mp3"),
+    ],
+)
+def test_a_library_voice_is_read_by_its_extension(
+    library, filename, recorded_type, expected_type, upload_name
+):
+    file_id = library(filename, recorded_type)
+    assert videos._load_audio_file(FakeUser(), file_id, 1) == (
+        b"stored bytes",
+        upload_name,
+        expected_type,
+    )
+
+
+@pytest.mark.parametrize(
+    "filename, recorded_type",
+    [("clip.mp4", "video/mp4"), ("photo.png", "image/png"), ("notes", None), ("notes.txt", None)],
+)
+def test_a_library_file_that_is_not_audio_cannot_be_a_voice(library, filename, recorded_type):
+    file_id = library(filename, recorded_type)
+    assert rejected(videos._load_audio_file, FakeUser(), file_id, 1) == (
+        "Voice reference must be a WAV, MP3, M4A, OGG, FLAC, or WebM file"
+    )
+
+
+@pytest.mark.parametrize(
+    "filename, recorded_type, expected_type, upload_name",
+    [
+        ("photo.webp", None, "image/webp", "reference-image-1.webp"),
+        ("photo.PNG", None, "image/png", "reference-image-1.png"),
+        ("photo.jpeg", None, "image/jpeg", "reference-image-1.jpg"),
+        ("photo.jpg", "image/png", "image/jpeg", "reference-image-1.jpg"),
+        ("pasted", "image/jpg", "image/jpeg", "reference-image-1.jpg"),
+    ],
+)
+def test_a_library_picture_is_read_by_its_extension(
+    library, filename, recorded_type, expected_type, upload_name
+):
+    file_id = library(filename, recorded_type)
+    assert videos._load_frame_file(FakeUser(), file_id, "Reference image 1") == (
+        b"stored bytes",
+        upload_name,
+        expected_type,
+    )
+
+
+@pytest.mark.parametrize(
+    "filename, recorded_type",
+    [("clip.webm", "video/webm"), ("voice.mp3", "audio/mpeg"), ("unknown", None)],
+)
+def test_a_library_file_that_is_not_a_picture_cannot_be_a_frame(library, filename, recorded_type):
+    file_id = library(filename, recorded_type)
+    assert rejected(videos._load_frame_file, FakeUser(), file_id, "Reference image 1") == (
+        "Reference image 1 must be a PNG, JPEG, or WebP image"
+    )
+
+
+def test_a_library_file_must_be_the_callers_and_readable(library, monkeypatch):
+    theirs = library("photo.png", owner="user-2")
+    assert rejected(videos._load_frame_file, FakeUser(), theirs, "Reference image 1") == (
+        "Reference image 1 could not be found"
+    )
+    assert rejected(videos._load_audio_file, FakeUser(), "no-such-file", 2) == (
+        "Voice reference 2 could not be found"
+    )
+    mine = library("photo.png")
+
+    def missing(path):
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(videos, "Storage", SimpleNamespace(get_file=missing))
+    assert rejected(videos._load_frame_file, FakeUser(), mine, "Reference image 1") == (
+        "Reference image 1 could not be read"
     )
 
 
