@@ -1048,13 +1048,18 @@ async def cancel_video_generation_job(
     request: Request,
     job_id: UUID,
     user=Depends(get_verified_user),
+    # ?interrupt=true. Off unless asked for: the studio's Cancel button belongs to
+    # waiting items, and its list can be a few seconds stale, so without this a
+    # click on an item that had just started would throw away a render in progress.
+    interrupt: bool = False,
 ):
-    """Drop a generation that has not started, or stop one that is rendering.
+    """Drop a generation that has not started. With interrupt, also stop one that
+    is rendering.
 
     A rendering video is stopped by naming its prompt to ComfyUI. The job stays
     "running" in the answer and turns "cancelled" when ComfyUI lets go of it, a
     poll or two later. A job whose prompt is not known yet (it is still uploading
-    its pictures), or that is not a video (a portrait), is left alone as before.
+    its pictures), or that is not a video (a portrait), answers 409 either way.
     """
     _check_video_access(request, user)
     key = str(job_id)
@@ -1062,7 +1067,8 @@ async def cancel_video_generation_job(
     if not job or job["user_id"] != user.id:
         raise HTTPException(status_code=404, detail="Video generation job not found")
     if (
-        job["status"] == "running"
+        interrupt
+        and job["status"] == "running"
         and job.get("prompt_id")
         and job.get("kind", "video") == "video"
     ):
