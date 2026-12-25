@@ -905,10 +905,7 @@
 		console.log('Starting uploadGoogleDriveFile with:', {
 			id: fileData.id,
 			name: fileData.name,
-			url: fileData.url,
-			headers: {
-				Authorization: `Bearer ${token}`
-			}
+			url: fileData.url
 		});
 
 		// Validate input
@@ -1067,7 +1064,7 @@
 
 				files = [...files];
 			} catch (e) {
-				files = files.filter((f) => f.name !== url);
+				files = files.filter((f) => f.name !== fileItem.name);
 				toast.error(`${e}`);
 			}
 		}
@@ -2967,11 +2964,11 @@
 			currentChatPage.set(1);
 			initNewChat();
 			await goto('/');
-			getChatList(localStorage.token, $currentChatPage).then((chats) => {
-				chats.set(chats);
+			getChatList(localStorage.token, $currentChatPage).then((list) => {
+				chats.set(list);
 			});
-			getPinnedChatList(localStorage.token).then((pinnedChats) => {
-				pinnedChats.set(pinnedChats);
+			getPinnedChatList(localStorage.token).then((list) => {
+				pinnedChats.set(list);
 			});
 			toast.success($i18n.t('Chat archived.'));
 		} catch (error) {
