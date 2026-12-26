@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 
+import { getTaskConfig } from '$lib/apis';
 import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 import { getChatVideoCharacters, setVideoCharacterState } from '$lib/apis/videos';
 import { characterStateVersion, models, settings } from '$lib/stores';
@@ -41,6 +42,10 @@ Rules:
 - Keep each value under 500 characters. When something changes about an outfit, keep naming its specific garments rather than shortening them to a vague label.`;
 
 /**
+ * The model that keeps the record: the task model from Admin Settings > Interface,
+ * chosen the way the backend chooses it for titles and tags (`get_task_model_id`),
+ * or the chat's own model when none is set or it is not available.
+ *
  * A workspace model carries its own system prompt, and the backend prepends it to
  * every request made against that model. For a roleplay model that means this
  * tracker would run *in character* - a persona narrating the scene in first person
@@ -48,9 +53,21 @@ Rules:
  * plays keeps getting updated and the other one silently does not. Resolving to the
  * underlying base model lets the tracker's own instructions stand on their own.
  */
-const trackerModel = (modelId: string): string => {
-	const model = (get(models) as any[])?.find((m) => m?.id === modelId);
-	return model?.info?.base_model_id || modelId;
+const trackerModel = async (chatModelId: string): Promise<string> => {
+	const find = (id: string) => (get(models) as any[])?.find((m) => m?.id === id);
+
+	let modelId = chatModelId;
+	try {
+		const config = await getTaskConfig(localStorage.token);
+		const taskModelId =
+			find(chatModelId)?.connection_type === 'local'
+				? config?.TASK_MODEL
+				: config?.TASK_MODEL_EXTERNAL;
+		if (taskModelId && find(taskModelId)) modelId = taskModelId;
+	} catch {
+		// Without the setting, the chat's model still does the job.
+	}
+	return find(modelId)?.info?.base_model_id || modelId;
 };
 
 /**
@@ -99,7 +116,7 @@ export const syncCharacterState = async (
 			.join('\n');
 
 		const response = await generateOpenAIChatCompletion(localStorage.token, {
-			model: trackerModel(modelId),
+			model: await trackerModel(modelId),
 			stream: false,
 			messages: [
 				{ role: 'system', content: SYSTEM },

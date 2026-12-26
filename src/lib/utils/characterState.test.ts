@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
 	generateOpenAIChatCompletion: vi.fn(),
+	getTaskConfig: vi.fn(),
 	getChatVideoCharacters: vi.fn(),
 	setVideoCharacterState: vi.fn()
 }));
 
+vi.mock('$lib/apis', () => ({ getTaskConfig: api.getTaskConfig }));
 vi.mock('$lib/apis/openai', () => ({
 	generateOpenAIChatCompletion: api.generateOpenAIChatCompletion
 }));
@@ -23,7 +25,7 @@ vi.mock('$lib/stores', async () => {
 	};
 });
 
-import { characterStateVersion, settings } from '$lib/stores';
+import { characterStateVersion, models, settings } from '$lib/stores';
 
 import { syncCharacterState } from './characterState';
 
@@ -52,6 +54,7 @@ beforeEach(() => {
 	api.setVideoCharacterState.mockResolvedValue({});
 	characterStateVersion.set(0);
 	settings.set({});
+	models.set([]);
 });
 
 afterEach(() => {
@@ -79,6 +82,51 @@ describe('syncCharacterState', () => {
 			'a yellow raincoat'
 		);
 		expect(get(characterStateVersion)).toBe(1);
+	});
+
+	describe('the model it asks', () => {
+		const askedModel = async () => {
+			api.generateOpenAIChatCompletion.mockResolvedValue(answer('{}'));
+			await syncCharacterState('chat-1', 'chat-model', messages);
+			return api.generateOpenAIChatCompletion.mock.calls[0][1].model;
+		};
+		const available = (connection_type: string) =>
+			models.set([
+				{ id: 'chat-model', connection_type, info: { base_model_id: 'chat-base' } },
+				{ id: 'task-local' },
+				{ id: 'task-external' },
+				{ id: 'task-workspace', info: { base_model_id: 'task-base' } }
+			] as any);
+
+		it.each([
+			['external', 'task-external'],
+			['local', 'task-local']
+		])('is the task model for a chat on an %s model', async (connection, expected) => {
+			available(connection);
+			api.getTaskConfig.mockResolvedValue({
+				TASK_MODEL: 'task-local',
+				TASK_MODEL_EXTERNAL: 'task-external'
+			});
+			expect(await askedModel()).toBe(expected);
+		});
+
+		it('is the base of a task model that has its own system prompt', async () => {
+			available('external');
+			api.getTaskConfig.mockResolvedValue({ TASK_MODEL_EXTERNAL: 'task-workspace' });
+			expect(await askedModel()).toBe('task-base');
+		});
+
+		it('is the base of the chat model when no usable task model is set', async () => {
+			available('external');
+			api.getTaskConfig.mockResolvedValue({ TASK_MODEL_EXTERNAL: 'gone' });
+			expect(await askedModel()).toBe('chat-base');
+		});
+
+		it('is the base of the chat model when the setting cannot be read', async () => {
+			available('external');
+			api.getTaskConfig.mockRejectedValue(new Error('offline'));
+			expect(await askedModel()).toBe('chat-base');
+		});
 	});
 
 	it('reads an answer that has the thinking of the model in front of it', async () => {
