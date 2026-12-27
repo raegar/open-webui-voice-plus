@@ -9,6 +9,8 @@ from uuid import uuid4
 
 import requests
 
+from open_webui.utils.videos.uploads import InputUploads
+
 log = logging.getLogger(__name__)
 
 
@@ -745,8 +747,14 @@ class ComfyUIVideoClient:
             ) from exc
 
     async def upload_image(
-        self, image_data: bytes, filename: str, content_type: str
+        self,
+        image_data: bytes,
+        filename: str,
+        content_type: str,
+        uploads: Optional[InputUploads] = None,
     ) -> str:
+        """Put one file in ComfyUI's input folder and return the name it got.
+        uploads, if given, is told the name so the file is deleted after the render."""
         safe_name = Path(filename).name
         # Named by content, so a picture or voice used in many clips is stored in
         # ComfyUI's input folder once: asked to save a name it already has, ComfyUI
@@ -755,6 +763,10 @@ class ComfyUIVideoClient:
         # The extension stays because LoadAudio picks its decoder by it.
         digest = hashlib.sha256(image_data).hexdigest()[:32]
         upload_name = f"owui-video-{digest}{Path(safe_name).suffix.lower()}"
+        if uploads is not None:
+            # Before the request: another render that ends meanwhile must not
+            # delete a file ComfyUI is about to say it already has.
+            uploads.keep(upload_name)
         response = await self._request(
             "POST",
             "/upload/image",
@@ -765,6 +777,8 @@ class ComfyUIVideoClient:
         name = response.json().get("name")
         if not name:
             raise ComfyUIVideoError("ComfyUI did not return an uploaded image name")
+        if uploads is not None:
+            uploads.keep(name)
         return name
 
     async def queue_prompt(self, workflow: dict) -> str:
@@ -947,17 +961,63 @@ class ComfyUIVideoClient:
         on_queued: Optional[Callable[[str], None]] = None,
     ) -> tuple[bytes, str, str]:
         """Render one clip. on_queued is called with ComfyUI's prompt id as soon as
-        the workflow is accepted, so the caller can tell which prompt is its job."""
-        first_frame_name = await self.upload_image(*first_frame) if first_frame else None
-        last_frame_name = await self.upload_image(*last_frame) if last_frame else None
+        the workflow is accepted, so the caller can tell which prompt is its job.
+
+        The pictures and voices uploaded for it are deleted from ComfyUI's input
+        folder when the render is over, whether it finished, failed or was stopped."""
+        async with InputUploads() as uploads:
+            return await self._render(
+                uploads,
+                prompt,
+                aspect_ratio,
+                megapixels,
+                duration,
+                seed,
+                first_frame,
+                last_frame,
+                reference_images,
+                reference_audios,
+                motion_lora,
+                turbo_lora,
+                motion_lora_variant,
+                style_lora,
+                detail_lora,
+                on_queued,
+            )
+
+    async def _render(
+        self,
+        uploads: InputUploads,
+        prompt: str,
+        aspect_ratio: str,
+        megapixels: float,
+        duration: int,
+        seed: int,
+        first_frame: Optional[tuple[bytes, str, str]],
+        last_frame: Optional[tuple[bytes, str, str]],
+        reference_images: Optional[Sequence[tuple[bytes, str, str]]],
+        reference_audios: Optional[Sequence[tuple[bytes, str, str]]],
+        motion_lora: bool,
+        turbo_lora: bool,
+        motion_lora_variant: str,
+        style_lora: Optional[str],
+        detail_lora: Optional[str],
+        on_queued: Optional[Callable[[str], None]],
+    ) -> tuple[bytes, str, str]:
+        first_frame_name = (
+            await self.upload_image(*first_frame, uploads=uploads) if first_frame else None
+        )
+        last_frame_name = (
+            await self.upload_image(*last_frame, uploads=uploads) if last_frame else None
+        )
         reference_image_names = [
-            await self.upload_image(*reference_image)
+            await self.upload_image(*reference_image, uploads=uploads)
             for reference_image in reference_images or []
         ]
         # /upload/image does not validate file type; it writes whatever it is given
         # into ComfyUI's input directory, which is what LoadAudio reads from.
         reference_audio_names = [
-            await self.upload_image(*reference_audio)
+            await self.upload_image(*reference_audio, uploads=uploads)
             for reference_audio in reference_audios or []
         ]
         if reference_image_names:
