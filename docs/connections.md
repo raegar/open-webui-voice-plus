@@ -25,3 +25,16 @@ Nano-GPT (`https://nano-gpt.com/api/v1`) was added on 2026-11-10 as a fallback f
 ## Task model
 
 The clothing tracker (`src/lib/utils/characterState.ts`) runs after every reply in a chat with characters attached. It uses the task model from Admin Settings > Interface, local or external to match the chat's model, like titles and tags do. With no task model set, it goes to the chat's own model.
+
+## Pipelines server key
+
+The `pipelines` container (port 9099, where the persistent memory filter runs) was made by hand, not by `docker-compose.yaml`. Until 2026-12-27 it ran on the Pipelines project's published default key and its port is open to the local network, so anyone on that network could have used it.
+
+Its key is now a random one kept in `/.env` inside the container (`PIPELINES_API_KEY=…`, mode 600). The same key is entered in Open WebUI under Admin Panel → Settings → Connections, on the connection that points at port 9099. The key is not written anywhere in this repository.
+
+Things to know before touching it:
+
+- **The file must be `/.env`, not `/app/.env`.** The server's `config.py` finds a `.env` by walking up from `/app`, so it reads either. The memory library's settings also read `/app/.env` and refuse any setting they do not know, so a key placed there stops the memory filter loading: the server then moves the filter's file into `/app/pipelines/failed/` and logs nothing. To recover, move the file back to `/app/pipelines/` and restart the container.
+- **The file is in the container's writable layer.** Recreating the container loses it, the server falls back to the published default key, and Open WebUI's requests are refused (401) until the two match again. The same recreation would lose the memory library installed in that layer.
+- **To change the key**, write a new `/.env`, run `docker restart pipelines`, and enter the new key in Open WebUI. Check afterwards that `GET /models` with the key lists `persistent_memory_filter` and that the old key answers 401.
+- Port 9099 is still published on every interface. A firewall rule, or a container recreated to publish on `127.0.0.1` only, would close that.
