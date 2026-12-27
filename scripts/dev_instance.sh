@@ -11,7 +11,12 @@
 # container that echoes the last user message (scripts/dev/mock_llm.py), and
 # title, tag and follow-up generation switched off so the echo is the only
 # model call. Video Studio is enabled but no ComfyUI is reachable from it by
-# default; set OWUI_DEV_COMFYUI to a base URL to change that.
+# default; set OWUI_DEV_COMFYUI to a base URL to change that, or set
+# OWUI_DEV_FAKE_COMFYUI to a number of seconds to run a stand-in inside the
+# container (scripts/dev/mock_comfyui.py) whose "renders" take that long:
+#
+#   OWUI_DEV_FAKE_COMFYUI=30 scripts/dev_instance.sh start
+#   scripts/dev_instance.sh uploads   # what is in the stand-in's input folder
 #
 # This proves wiring, not how a real model answers a prompt.
 set -eu
@@ -20,6 +25,10 @@ NAME="${OWUI_DEV_NAME:-open-webui-dev}"
 PORT="${OWUI_DEV_PORT:-3111}"
 IMAGE="${OWUI_DEV_IMAGE:-open-webui-voice-plus:latest}"
 COMFYUI="${OWUI_DEV_COMFYUI:-http://127.0.0.1:9}"
+FAKE_COMFYUI="${OWUI_DEV_FAKE_COMFYUI:-}"
+if [ -n "$FAKE_COMFYUI" ]; then
+	COMFYUI=http://127.0.0.1:8912
+fi
 
 cd "$(dirname "$0")/.."
 ROOT="$(pwd -W 2>/dev/null || pwd)"
@@ -40,9 +49,14 @@ start)
 		-e ENABLE_FOLLOW_UP_GENERATION=false \
 		-e ENABLE_VIDEO_GENERATION=true \
 		-e COMFYUI_VIDEO_BASE_URL="$COMFYUI" \
+		-e COMFYUI_VIDEO_INPUT_DIR=/tmp/comfyui_input \
 		-v "$ROOT/scripts/dev/mock_llm.py:/tmp/mock_llm.py:ro" \
+		-v "$ROOT/scripts/dev/mock_comfyui.py:/tmp/mock_comfyui.py:ro" \
 		"$IMAGE" >/dev/null
 	docker exec -d "$NAME" python /tmp/mock_llm.py 8911
+	if [ -n "$FAKE_COMFYUI" ]; then
+		docker exec -d "$NAME" python /tmp/mock_comfyui.py 8912 /tmp/comfyui_input "$FAKE_COMFYUI"
+	fi
 	printf 'waiting for %s ' "$NAME"
 	i=0
 	while [ "$i" -lt 90 ]; do
@@ -63,12 +77,15 @@ requests)
 logs)
 	docker logs --tail "${2:-200}" "$NAME"
 	;;
+uploads)
+	docker exec "$NAME" sh -c 'ls -1 /tmp/comfyui_input 2>/dev/null || true'
+	;;
 stop)
 	docker rm -f "$NAME" >/dev/null 2>&1 || true
 	echo "removed $NAME"
 	;;
 *)
-	echo "usage: $0 start|requests|logs|stop" >&2
+	echo "usage: $0 start|requests|uploads|logs|stop" >&2
 	exit 2
 	;;
 esac
