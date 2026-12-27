@@ -673,6 +673,7 @@ def test_a_job_is_reported_without_its_payload(job_table):
         "position": 0,
         "started_at": 11.0,
         "label": "a clip",
+        "stopping": False,
     }
     waiting = videos._public_video_job("job-b", job_table["job-b"])
     assert (waiting["position"], waiting["started_at"], waiting["label"]) == (1, None, None)
