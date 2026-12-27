@@ -2966,14 +2966,8 @@ async def get_system_oauth_token(request, user):
     return oauth_token
 
 
-async def background_tasks_handler(ctx):
-    request = ctx["request"]
-    form_data = ctx["form_data"]
-    user = ctx["user"]
-    metadata = ctx["metadata"]
-    tasks = ctx["tasks"]
-    event_emitter = ctx["event_emitter"]
-
+def _reply_and_messages(metadata, form_data):
+    """The finished reply and the conversation up to it, for the background tasks."""
     message = None
     messages = []
 
@@ -3020,6 +3014,187 @@ async def background_tasks_handler(ctx):
         if message:
             message["model"] = form_data.get("model")
 
+    return message, messages
+
+
+async def _follow_ups_task(request, metadata, tasks, message, messages, user, event_emitter):
+    res = await generate_follow_ups(
+        request,
+        {
+            "model": message["model"],
+            "messages": messages,
+            "message_id": metadata["message_id"],
+            "chat_id": metadata["chat_id"],
+        },
+        user,
+    )
+
+    if res and isinstance(res, dict):
+        if len(res.get("choices", [])) == 1:
+            response_message = res.get("choices", [])[0].get("message", {})
+
+            follow_ups_string = response_message.get(
+                "content"
+            ) or response_message.get("reasoning_content", "")
+        else:
+            follow_ups_string = ""
+
+        follow_ups_string = follow_ups_string[
+            follow_ups_string.find("{") : follow_ups_string.rfind("}") + 1
+        ]
+
+        try:
+            follow_ups = json.loads(follow_ups_string).get("follow_ups", [])
+            await event_emitter(
+                {
+                    "type": "chat:message:follow_ups",
+                    "data": {
+                        "follow_ups": follow_ups,
+                    },
+                }
+            )
+
+            if not metadata.get("chat_id", "").startswith("local:"):
+                Chats.upsert_message_to_chat_by_id_and_message_id(
+                    metadata["chat_id"],
+                    metadata["message_id"],
+                    {
+                        "followUps": follow_ups,
+                    },
+                )
+
+        except Exception as e:
+            pass
+
+
+async def _title_task(request, metadata, tasks, message, messages, user, event_emitter):
+    user_message = get_last_user_message(messages)
+    if user_message and len(user_message) > 100:
+        user_message = user_message[:100] + "..."
+
+    title = None
+    if tasks[TASKS.TITLE_GENERATION]:
+        res = await generate_title(
+            request,
+            {
+                "model": message["model"],
+                "messages": messages,
+                "chat_id": metadata["chat_id"],
+            },
+            user,
+        )
+
+        if res and isinstance(res, dict):
+            if len(res.get("choices", [])) == 1:
+                response_message = res.get("choices", [])[0].get(
+                    "message", {}
+                )
+
+                title_string = (
+                    response_message.get("content")
+                    or response_message.get(
+                        "reasoning_content",
+                    )
+                    or message.get("content", user_message)
+                )
+            else:
+                title_string = ""
+
+            title_string = title_string[
+                title_string.find("{") : title_string.rfind("}") + 1
+            ]
+
+            try:
+                title = json.loads(title_string).get(
+                    "title", user_message
+                )
+            except Exception as e:
+                title = ""
+
+            if not title:
+                title = messages[0].get("content", user_message)
+
+            Chats.update_chat_title_by_id(metadata["chat_id"], title)
+
+            await event_emitter(
+                {
+                    "type": "chat:title",
+                    "data": title,
+                }
+            )
+
+    if title == None and len(messages) == 2:
+        title = messages[0].get("content", user_message)
+
+        Chats.update_chat_title_by_id(metadata["chat_id"], title)
+
+        await event_emitter(
+            {
+                "type": "chat:title",
+                "data": message.get("content", user_message),
+            }
+        )
+
+
+async def _tags_task(request, metadata, tasks, message, messages, user, event_emitter):
+    res = await generate_chat_tags(
+        request,
+        {
+            "model": message["model"],
+            "messages": messages,
+            "chat_id": metadata["chat_id"],
+        },
+        user,
+    )
+
+    if res and isinstance(res, dict):
+        if len(res.get("choices", [])) == 1:
+            response_message = res.get("choices", [])[0].get(
+                "message", {}
+            )
+
+            tags_string = response_message.get(
+                "content"
+            ) or response_message.get("reasoning_content", "")
+        else:
+            tags_string = ""
+
+        tags_string = tags_string[
+            tags_string.find("{") : tags_string.rfind("}") + 1
+        ]
+
+        try:
+            tags = json.loads(tags_string).get("tags", [])
+            Chats.update_chat_tags_by_id(
+                metadata["chat_id"], tags, user
+            )
+
+            await event_emitter(
+                {
+                    "type": "chat:tags",
+                    "data": tags,
+                }
+            )
+        except Exception as e:
+            pass
+
+
+async def background_tasks_handler(ctx):
+    request = ctx["request"]
+    form_data = ctx["form_data"]
+    user = ctx["user"]
+    metadata = ctx["metadata"]
+    tasks = ctx["tasks"]
+    event_emitter = ctx["event_emitter"]
+
+    # A chat that cannot be read costs the title and tags, not the image or video
+    # that the reply has already announced.
+    try:
+        message, messages = _reply_and_messages(metadata, form_data)
+    except Exception:
+        log.exception("Could not read the chat for the background tasks")
+        message, messages = None, list(form_data.get("messages") or [])
+
     # The Game Master reviews the finished reply and plans the next one. Detached, so
     # titles and tags do not wait on it and the reply adds no latency.
     chat_id = metadata.get("chat_id") or ""
@@ -3044,203 +3219,59 @@ async def background_tasks_handler(ctx):
         except Exception:
             log.exception("Could not start the Game Master pass")
 
-    if message and "model" in message:
-        if tasks and messages:
-            if (
-                TASKS.FOLLOW_UP_GENERATION in tasks
-                and tasks[TASKS.FOLLOW_UP_GENERATION]
-            ):
-                res = await generate_follow_ups(
-                    request,
-                    {
-                        "model": message["model"],
-                        "messages": messages,
-                        "message_id": metadata["message_id"],
-                        "chat_id": metadata["chat_id"],
-                    },
-                    user,
-                )
+    # Each task stands alone: a title that cannot be made must not cost the chat its
+    # tags, and none of them may stop the image or video below from being made.
+    if message and "model" in message and tasks and messages:
+        saved_chat = not metadata.get("chat_id", "").startswith("local:")
+        steps = []
+        if TASKS.FOLLOW_UP_GENERATION in tasks and tasks[TASKS.FOLLOW_UP_GENERATION]:
+            steps.append(("follow-ups", _follow_ups_task))
+        if saved_chat and TASKS.TITLE_GENERATION in tasks:
+            steps.append(("title", _title_task))
+        if saved_chat and TASKS.TAGS_GENERATION in tasks and tasks[TASKS.TAGS_GENERATION]:
+            steps.append(("tags", _tags_task))
 
-                if res and isinstance(res, dict):
-                    if len(res.get("choices", [])) == 1:
-                        response_message = res.get("choices", [])[0].get("message", {})
-
-                        follow_ups_string = response_message.get(
-                            "content"
-                        ) or response_message.get("reasoning_content", "")
-                    else:
-                        follow_ups_string = ""
-
-                    follow_ups_string = follow_ups_string[
-                        follow_ups_string.find("{") : follow_ups_string.rfind("}") + 1
-                    ]
-
-                    try:
-                        follow_ups = json.loads(follow_ups_string).get("follow_ups", [])
-                        await event_emitter(
-                            {
-                                "type": "chat:message:follow_ups",
-                                "data": {
-                                    "follow_ups": follow_ups,
-                                },
-                            }
-                        )
-
-                        if not metadata.get("chat_id", "").startswith("local:"):
-                            Chats.upsert_message_to_chat_by_id_and_message_id(
-                                metadata["chat_id"],
-                                metadata["message_id"],
-                                {
-                                    "followUps": follow_ups,
-                                },
-                            )
-
-                    except Exception as e:
-                        pass
-
-            if not metadata.get("chat_id", "").startswith(
-                "local:"
-            ):  # Only update titles and tags for non-temp chats
-                if TASKS.TITLE_GENERATION in tasks:
-                    user_message = get_last_user_message(messages)
-                    if user_message and len(user_message) > 100:
-                        user_message = user_message[:100] + "..."
-
-                    title = None
-                    if tasks[TASKS.TITLE_GENERATION]:
-                        res = await generate_title(
-                            request,
-                            {
-                                "model": message["model"],
-                                "messages": messages,
-                                "chat_id": metadata["chat_id"],
-                            },
-                            user,
-                        )
-
-                        if res and isinstance(res, dict):
-                            if len(res.get("choices", [])) == 1:
-                                response_message = res.get("choices", [])[0].get(
-                                    "message", {}
-                                )
-
-                                title_string = (
-                                    response_message.get("content")
-                                    or response_message.get(
-                                        "reasoning_content",
-                                    )
-                                    or message.get("content", user_message)
-                                )
-                            else:
-                                title_string = ""
-
-                            title_string = title_string[
-                                title_string.find("{") : title_string.rfind("}") + 1
-                            ]
-
-                            try:
-                                title = json.loads(title_string).get(
-                                    "title", user_message
-                                )
-                            except Exception as e:
-                                title = ""
-
-                            if not title:
-                                title = messages[0].get("content", user_message)
-
-                            Chats.update_chat_title_by_id(metadata["chat_id"], title)
-
-                            await event_emitter(
-                                {
-                                    "type": "chat:title",
-                                    "data": title,
-                                }
-                            )
-
-                    if title == None and len(messages) == 2:
-                        title = messages[0].get("content", user_message)
-
-                        Chats.update_chat_title_by_id(metadata["chat_id"], title)
-
-                        await event_emitter(
-                            {
-                                "type": "chat:title",
-                                "data": message.get("content", user_message),
-                            }
-                        )
-
-                if TASKS.TAGS_GENERATION in tasks and tasks[TASKS.TAGS_GENERATION]:
-                    res = await generate_chat_tags(
-                        request,
-                        {
-                            "model": message["model"],
-                            "messages": messages,
-                            "chat_id": metadata["chat_id"],
-                        },
-                        user,
-                    )
-
-                    if res and isinstance(res, dict):
-                        if len(res.get("choices", [])) == 1:
-                            response_message = res.get("choices", [])[0].get(
-                                "message", {}
-                            )
-
-                            tags_string = response_message.get(
-                                "content"
-                            ) or response_message.get("reasoning_content", "")
-                        else:
-                            tags_string = ""
-
-                        tags_string = tags_string[
-                            tags_string.find("{") : tags_string.rfind("}") + 1
-                        ]
-
-                        try:
-                            tags = json.loads(tags_string).get("tags", [])
-                            Chats.update_chat_tags_by_id(
-                                metadata["chat_id"], tags, user
-                            )
-
-                            await event_emitter(
-                                {
-                                    "type": "chat:tags",
-                                    "data": tags,
-                                }
-                            )
-                        except Exception as e:
-                            pass
-        # PATCHED: Deferred image generation - runs after assistant response
-        # is complete so generate_image_prompt has full context from both
-        # the user message and the completed assistant response
-        if deferred_media_enabled(metadata, "image"):
+        for name, step in steps:
             try:
-                extra_params = {
-                    "__metadata__": metadata,
-                    "__event_emitter__": event_emitter,
-                }
-                # A copy: the handler adds a system note that is not for the video prompt.
-                image_form_data = {**form_data, "messages": list(messages)}
-                await chat_image_generation_handler(
-                    request, image_form_data, extra_params, user
+                await step(
+                    request, metadata, tasks, message, messages, user, event_emitter
                 )
             except Exception:
-                log.exception("Deferred image generation failed")
-                await end_media_status(event_emitter, "Image generation failed")
+                log.exception(f"Background task failed: {name}")
 
-        if deferred_media_enabled(metadata, "video"):
-            try:
-                extra_params = {
-                    "__metadata__": metadata,
-                    "__event_emitter__": event_emitter,
-                }
-                video_form_data = {**form_data, "messages": list(messages)}
-                await chat_video_generation_handler(
-                    request, video_form_data, extra_params, user
-                )
-            except Exception:
-                log.exception("Deferred video generation failed")
-                await end_media_status(event_emitter, "Video generation failed")
+    # PATCHED: Deferred image generation - runs after assistant response
+    # is complete so generate_image_prompt has full context from both
+    # the user message and the completed assistant response. Not tied to the
+    # tasks above or to the saved message: once "Requesting image" has been
+    # announced, only these handlers ever end that status.
+    if deferred_media_enabled(metadata, "image"):
+        try:
+            extra_params = {
+                "__metadata__": metadata,
+                "__event_emitter__": event_emitter,
+            }
+            # A copy: the handler adds a system note that is not for the video prompt.
+            image_form_data = {**form_data, "messages": list(messages)}
+            await chat_image_generation_handler(
+                request, image_form_data, extra_params, user
+            )
+        except Exception:
+            log.exception("Deferred image generation failed")
+            await end_media_status(event_emitter, "Image generation failed")
+
+    if deferred_media_enabled(metadata, "video"):
+        try:
+            extra_params = {
+                "__metadata__": metadata,
+                "__event_emitter__": event_emitter,
+            }
+            video_form_data = {**form_data, "messages": list(messages)}
+            await chat_video_generation_handler(
+                request, video_form_data, extra_params, user
+            )
+        except Exception:
+            log.exception("Deferred video generation failed")
+            await end_media_status(event_emitter, "Video generation failed")
 
 
 async def non_streaming_chat_response_handler(response, ctx):

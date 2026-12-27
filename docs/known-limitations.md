@@ -21,7 +21,6 @@ Open items, gathered in one place. The first section is the Video Studio list ke
 ## Left open by the review of 2026-12-25
 
 - **Work mode and private chats.** The first load fails open if `GET /privacy/chats` fails.
-- **Chat image and video status.** If title or tag generation raises, generation does not run and the status is left spinning (`background_tasks_handler` in `middleware.py`; the same happens if follow-up generation raises).
 - **Voice mode.** Not tried with a microphone: mute mid-utterance on iPhone Safari. A recorder can be orphaned after a manual send. An interrupt while the next sentence is being fetched does not cancel the queue.
 - **Video backend.** A cancel request recorded before a real failure shows the job as cancelled. The start-up migration deletes chat links to entries of kind outfit, so a profile switched to Outfit by mistake loses its place at the next restart. ComfyUI keeps its own copy of every render and reference, which Open WebUI cannot delete.
 - **Game Master backend.** A reply stopped half-way cannot be told from a finished one, so its NPC counts as arrived. An uploaded portrait stops being shown if the GM renames the NPC and rewords their look in the same plan. [game-master-design.md](game-master-design.md) does not yet describe what changed on 2026-12-25.
