@@ -235,6 +235,11 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	// What the editor held when each brief was sent, so "Use prompt" can restore it.
 	const sentBriefs = createSentBriefs();
 	let queueJobs: VideoGenerationJob[] = [];
+	// The rendering job the Stop button is asking about, and the jobs this page has
+	// asked the server to stop, so their end is reported as a stop and not in silence.
+	let showStopConfirm = false;
+	let stopJobId: string | null = null;
+	const stopRequestedJobIds = new Set<string>();
 	let queuePolling = false;
 	let destroyed = false;
 	let elapsedSeconds = 0;
@@ -1291,6 +1296,8 @@ Write the complete revised brief now.`
 				}
 				for (const job of pass.completed) {
 					untrackJob(job.job_id);
+					// A stop that came too late: the clip finished first.
+					stopRequestedJobIds.delete(job.job_id);
 					const result = job.result?.[0] as GeneratedVideo | undefined;
 					if (result?.url) {
 						// Only now does the previous clip move to history: with a queue,
@@ -1308,9 +1315,13 @@ Write the complete revised brief now.`
 				}
 				for (const job of pass.failed) {
 					untrackJob(job.job_id);
+					stopRequestedJobIds.delete(job.job_id);
 					toast.error(`Video generation failed: ${job.error ?? 'unknown error'}`);
 				}
-				for (const job of pass.cancelled) untrackJob(job.job_id);
+				for (const job of pass.cancelled) {
+					untrackJob(job.job_id);
+					if (stopRequestedJobIds.delete(job.job_id)) toast.success('Render stopped.');
+				}
 				// A job cancelled from this page while the pass was in flight is already untracked.
 				const active = pass.active.filter((job) => trackedJobIds.includes(job.job_id));
 				queueJobs = active;
@@ -1342,6 +1353,27 @@ Write the complete revised brief now.`
 			queueJobs = queueJobs.filter((job) => job.job_id !== jobId);
 			toast.success('Queued generation cancelled.');
 		} catch (error) {
+			toast.error(`${error}`);
+		}
+	};
+
+	const askToStopJob = (jobId: string) => {
+		stopJobId = jobId;
+		showStopConfirm = true;
+	};
+
+	// Stops the clip that is rendering. The server answers at once with the job still
+	// running and marked as stopping; the poller sees it end a few seconds later.
+	const stopRunningJob = async () => {
+		const jobId = stopJobId;
+		stopJobId = null;
+		if (!jobId) return;
+		stopRequestedJobIds.add(jobId);
+		try {
+			const job = await cancelVideoGenerationJob(localStorage.token, jobId, true);
+			queueJobs = queueJobs.map((item) => (item.job_id === jobId ? { ...item, ...job } : item));
+		} catch (error) {
+			stopRequestedJobIds.delete(jobId);
 			toast.error(`${error}`);
 		}
 	};
@@ -1664,6 +1696,15 @@ Write the complete revised brief now.`
 	message="This permanently removes the video file from your OWUI storage. This action cannot be undone."
 	confirmLabel="Delete video"
 	onConfirm={deleteHistoryVideo}
+/>
+
+<ConfirmDialog
+	bind:show={showStopConfirm}
+	title="Stop this render?"
+	message="The clip being rendered is thrown away and cannot be resumed. Anything waiting behind it starts next."
+	cancelLabel="Keep rendering"
+	confirmLabel="Stop render"
+	onConfirm={stopRunningJob}
 />
 
 <svelte:head>
@@ -2413,13 +2454,23 @@ Write the complete revised brief now.`
 								{#each [...queueJobs].reverse() as job (job.job_id)}
 									<li class="flex items-center gap-3 px-3 py-2 text-xs">
 										<span class="w-16 shrink-0 tabular-nums text-gray-500">
-											{job.status === 'running' ? 'Rendering' : `Waiting`}
+											{job.status !== 'running'
+												? 'Waiting'
+												: job.stopping
+													? 'Stopping'
+													: 'Rendering'}
 										</span>
 										<span class="min-w-0 flex-1 truncate text-gray-600 dark:text-gray-300">
 											{job.label || 'Untitled brief'}
 										</span>
 										{#if job.status === 'running'}
 											<span class="shrink-0 tabular-nums text-gray-500">{elapsedSeconds}s</span>
+											{#if !job.stopping}
+												<button
+													class="shrink-0 text-gray-500 hover:text-red-600"
+													on:click={() => askToStopJob(job.job_id)}>Stop</button
+												>
+											{/if}
 										{:else}
 											<span class="shrink-0 tabular-nums text-gray-400"
 												>{(job.position ?? 0) + 1} in line</span

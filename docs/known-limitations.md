@@ -13,7 +13,7 @@ Open items, gathered in one place. The first section is the Video Studio list ke
 - Keep regular chat on the text-only pipeline unless the product requirement explicitly changes.
 - Do not open, render, download or inspect stored media when working on the video page. Change the code, try it on the throwaway instance, and let the owner verify visually.
 - The generation response carries the file's `id`, but the studio still removes the current video from the refreshed history by `url`. Switch that comparison to `id` if a sturdier key is ever needed.
-- `DELETE /generations/jobs/{id}?interrupt=true` can stop a clip that is rendering, but the page does not send it yet; without the flag a running job answers 409.
+- The Stop button for a rendering clip has not been tried against a real render: the server side is tested with a stand-in for ComfyUI, and the page compiles and its request is tested, but no clip was rendered and stopped.
 - Continuation captures the final frame in the browser and re-uploads it as a PNG data URL, so each link in a chain is re-encoded. A backend ffmpeg extraction would avoid the round trip and the generation loss if chains get long.
 - Continuation chains are not recorded anywhere. Nothing in the stored metadata links a clip to the one it continues from, so a multi-clip sequence cannot be reassembled after a reload. Add a `continued_from` file ID to the generation metadata if stitching or sequence views are ever wanted.
 - `ref_image_size` is fixed at `match`; see [video-studio.md](video-studio.md#not-yet-exposed-ref_image_size).

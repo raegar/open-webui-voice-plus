@@ -656,13 +656,8 @@ def test_the_next_job_runs_after_a_rendering_one_is_cancelled(monkeypatch, comfy
     assert (job["status"], job["error"]) == ("failed", "The render was interrupted in ComfyUI")
 
 
-def test_only_a_rendering_video_with_a_known_prompt_can_be_stopped(comfy_client):
+def test_only_a_rendering_video_can_be_stopped(comfy_client):
     not_stoppable = (409, "Only a generation that is still waiting can be cancelled.")
-
-    # Still uploading its pictures: ComfyUI has not been given a prompt yet.
-    uploading = uuid4()
-    submit(str(uploading))
-    videos.VIDEO_GENERATION_JOBS[str(uploading)]["status"] = "running"
 
     # A portrait shares the queue but is not the studio's to stop.
     portrait = uuid4()
@@ -676,7 +671,7 @@ def test_only_a_rendering_video_with_a_known_prompt_can_be_stopped(comfy_client)
     submit(str(finished))
     videos.VIDEO_GENERATION_JOBS[str(finished)].update(status="completed", prompt_id="prompt-4")
 
-    for job_id in (uploading, portrait, finished):
+    for job_id in (portrait, finished):
         assert answered(
             videos.cancel_video_generation_job(
                 comfy_request(), job_id, studio_user(), interrupt=True
@@ -708,3 +703,66 @@ def test_another_user_cannot_stop_a_rendering_video(comfy_client):
     ) == (404, "Video generation job not found")
     assert comfy_client.created == []
     assert "cancel_requested" not in videos.VIDEO_GENERATION_JOBS[str(job_id)]
+
+
+def test_a_stopped_render_says_so_until_comfyui_lets_go(monkeypatch, comfy_client):
+    def interrupted():
+        raise RuntimeError("The render was interrupted in ComfyUI")
+
+    form, events = rendering_job(monkeypatch, interrupted)
+
+    async def scenario():
+        events["rendering"], events["finish"] = asyncio.Event(), asyncio.Event()
+        before = await videos.create_video_generation_job(comfy_request(), form, studio_user())
+        await events["rendering"].wait()
+        during = await videos.cancel_video_generation_job(
+            comfy_request(), form.job_id, studio_user(), interrupt=True
+        )
+        events["finish"].set()
+        await settle(str(form.job_id))
+        after = await videos.get_video_generation_job(comfy_request(), form.job_id, studio_user())
+        return before, during, after
+
+    before, during, after = run(scenario)
+    assert (before["status"], before["stopping"]) == ("queued", False)
+    assert (during["status"], during["stopping"]) == ("running", True)
+    assert (after["status"], after["stopping"]) == ("cancelled", False)
+
+
+def test_a_render_stopped_while_it_uploads_is_stopped_once_it_has_a_prompt(
+    monkeypatch, comfy_client
+):
+    """Stop can be pressed before ComfyUI has accepted the workflow, when there is
+    no prompt to name yet. It used to be refused as "still waiting"."""
+    events = {}
+
+    async def fake_generate(request, form_data, metadata=None, user=None, on_queued=None):
+        events["uploading"].set()
+        await events["uploaded"].wait()
+        on_queued("prompt-9")
+        await events["finish"].wait()
+        raise RuntimeError("The render was interrupted in ComfyUI")
+
+    stub_generation(monkeypatch, fake_generate)
+    form = job_form()
+
+    async def scenario():
+        for name in ("uploading", "uploaded", "finish"):
+            events[name] = asyncio.Event()
+        await videos.create_video_generation_job(comfy_request(), form, studio_user())
+        await events["uploading"].wait()
+        answer = await videos.cancel_video_generation_job(
+            comfy_request(), form.job_id, studio_user(), interrupt=True
+        )
+        asked_early = [client.cancelled for client in comfy_client.created]
+        comfy_client.on_cancel = events["finish"].set
+        events["uploaded"].set()
+        await settle(str(form.job_id))
+        return answer, asked_early
+
+    answer, asked_early = run(scenario)
+    assert (answer["status"], answer["stopping"]) == ("running", True)
+    # Nothing to name while it uploaded; named as soon as ComfyUI accepted it.
+    assert asked_early == []
+    assert [client.cancelled for client in comfy_client.created] == [[("prompt-9", True)]]
+    assert videos.VIDEO_GENERATION_JOBS[str(form.job_id)]["status"] == "cancelled"

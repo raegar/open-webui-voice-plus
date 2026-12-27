@@ -849,6 +849,9 @@ def _public_video_job(job_id: str, job: dict) -> dict:
         # When it actually started rendering, so elapsed time excludes the wait.
         "started_at": job.get("started_at"),
         "label": job.get("label"),
+        # Asked to stop and not yet let go of by ComfyUI.
+        "stopping": bool(job.get("cancel_requested"))
+        and job["status"] in VIDEO_JOB_ACTIVE_STATES,
     }
 
 
@@ -861,6 +864,15 @@ def _prune_video_jobs() -> None:
     ]
     for job_id in stale:
         VIDEO_GENERATION_JOBS.pop(job_id, None)
+
+
+def _video_client(request: Request) -> ComfyUIVideoClient:
+    config = request.app.state.config
+    return ComfyUIVideoClient(
+        config.COMFYUI_VIDEO_BASE_URL,
+        config.COMFYUI_VIDEO_API_KEY,
+        config.COMFYUI_VIDEO_TIMEOUT,
+    )
 
 
 def _release_job_inputs(job: dict) -> None:
@@ -899,6 +911,14 @@ async def _run_video_generation_job(job_id: str) -> None:
             # ties a render left behind in ComfyUI's output folder to its job.
             job["prompt_id"] = prompt_id
             log.info("Video job %s is ComfyUI prompt %s", job_id, prompt_id)
+            if job.get("cancel_requested"):
+                # Stop was pressed while the pictures were still uploading, when
+                # there was no prompt to name. Now there is one.
+                task = asyncio.create_task(
+                    _video_client(request).cancel_prompt(prompt_id, interrupt_running=True)
+                )
+                VIDEO_GENERATION_TASKS.add(task)
+                task.add_done_callback(VIDEO_GENERATION_TASKS.discard)
 
         job["result"] = await video_generations(
             request, form_data, user=user, on_queued=note_prompt
@@ -1059,9 +1079,10 @@ async def cancel_video_generation_job(
     is rendering.
 
     A rendering video is stopped by naming its prompt to ComfyUI. The job stays
-    "running" in the answer and turns "cancelled" when ComfyUI lets go of it, a
-    poll or two later. A job whose prompt is not known yet (it is still uploading
-    its pictures), or that is not a video (a portrait), answers 409 either way.
+    "running" in the answer, marked "stopping", and turns "cancelled" when ComfyUI
+    lets go of it, a poll or two later. A job whose prompt is not known yet (it is
+    still uploading its pictures) is stopped as soon as it has one. A job that is
+    not a video (a portrait) answers 409 either way.
     """
     _check_video_access(request, user)
     key = str(job_id)
@@ -1071,18 +1092,15 @@ async def cancel_video_generation_job(
     if (
         interrupt
         and job["status"] == "running"
-        and job.get("prompt_id")
         and job.get("kind", "video") == "video"
     ):
         # Set first: the render may end, and be recorded, while ComfyUI is asked.
+        # With no prompt yet, the job stops itself when ComfyUI accepts it.
         job["cancel_requested"] = True
-        config = request.app.state.config
-        client = ComfyUIVideoClient(
-            config.COMFYUI_VIDEO_BASE_URL,
-            config.COMFYUI_VIDEO_API_KEY,
-            config.COMFYUI_VIDEO_TIMEOUT,
-        )
-        await client.cancel_prompt(job["prompt_id"], interrupt_running=True)
+        if job.get("prompt_id"):
+            await _video_client(request).cancel_prompt(
+                job["prompt_id"], interrupt_running=True
+            )
         return _public_video_job(key, job)
     if job["status"] != "queued":
         raise HTTPException(

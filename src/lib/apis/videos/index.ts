@@ -41,6 +41,8 @@ export type VideoGenerationJob = {
 	started_at?: number | null;
 	// Opening of the brief, so one waiting item can be told from another.
 	label?: string | null;
+	// Asked to stop, and still rendering until ComfyUI lets go of it.
+	stopping?: boolean;
 };
 
 const videoApiError = (err: any) =>
@@ -160,12 +162,17 @@ export const listVideoGenerationJobs = async (token: string): Promise<VideoGener
 	return res;
 };
 
+// Without interrupt only a waiting job is dropped, and a rendering one answers 409.
+// With it a rendering job is stopped too: it comes back still "running", marked
+// "stopping", and turns "cancelled" a poll or two later.
 export const cancelVideoGenerationJob = async (
 	token: string,
-	jobId: string
+	jobId: string,
+	interrupt: boolean = false
 ): Promise<VideoGenerationJob> => {
 	let error: string | null = null;
-	const res = await fetch(`${VIDEOS_API_BASE_URL}/generations/jobs/${jobId}`, {
+	const query = interrupt ? '?interrupt=true' : '';
+	const res = await fetch(`${VIDEOS_API_BASE_URL}/generations/jobs/${jobId}${query}`, {
 		method: 'DELETE',
 		headers: {
 			Accept: 'application/json',

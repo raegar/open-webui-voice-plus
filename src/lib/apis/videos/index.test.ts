@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { videoGenerations } from './index';
+import { cancelVideoGenerationJob, videoGenerations } from './index';
 
 const json = (body: unknown, status = 200) =>
 	new Response(JSON.stringify(body), {
@@ -54,6 +54,43 @@ describe('videoGenerations (the chat’s regenerate path)', () => {
 		]);
 		expect(submitted).toMatch(
 			/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+		);
+	});
+});
+
+describe('cancelVideoGenerationJob', () => {
+	const job = { job_id: 'j1', status: 'running', stopping: true };
+
+	it('only drops a waiting job unless asked to interrupt', async () => {
+		const fetchMock = vi.fn(async () => json({ ...job, status: 'cancelled', stopping: false }));
+		vi.stubGlobal('fetch', fetchMock);
+
+		await cancelVideoGenerationJob('token', 'j1');
+
+		const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url.endsWith('/generations/jobs/j1')).toBe(true);
+		expect(init.method).toBe('DELETE');
+	});
+
+	it('asks the server to stop a rendering job when interrupt is set', async () => {
+		const fetchMock = vi.fn(async () => json(job));
+		vi.stubGlobal('fetch', fetchMock);
+
+		const answer = await cancelVideoGenerationJob('token', 'j1', true);
+
+		const [url] = fetchMock.mock.calls[0] as unknown as [string];
+		expect(url.endsWith('/generations/jobs/j1?interrupt=true')).toBe(true);
+		expect(answer.stopping).toBe(true);
+	});
+
+	it('rejects with the server\'s sentence when the job cannot be stopped', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => json({ detail: 'Only a generation that is still waiting can be cancelled.' }, 409))
+		);
+
+		await expect(cancelVideoGenerationJob('token', 'j1')).rejects.toBe(
+			'Only a generation that is still waiting can be cancelled.'
 		);
 	});
 });
