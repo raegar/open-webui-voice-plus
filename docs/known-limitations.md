@@ -13,7 +13,6 @@ Open items, gathered in one place. The first section is the Video Studio list ke
 - Keep regular chat on the text-only pipeline unless the product requirement explicitly changes.
 - Do not open, render, download or inspect stored media when working on the video page. Change the code, try it on the throwaway instance, and let the owner verify visually.
 - The generation response carries the file's `id`, but the studio still removes the current video from the refreshed history by `url`. Switch that comparison to `id` if a sturdier key is ever needed.
-- The Stop button for a rendering clip has been tried only against the stand-in ComfyUI on the throwaway instance. On the live app it has so far only been pressed on a clip that had just ended, which answers 409.
 - Only Video Studio's uploads (`owui-video-*`) are deleted from ComfyUI's input folder. Anything another tool or workflow puts there stays.
 - Continuation captures the final frame in the browser and re-uploads it as a PNG data URL, so each link in a chain is re-encoded. A backend ffmpeg extraction would avoid the round trip and the generation loss if chains get long.
 - Continuation chains are not recorded anywhere. Nothing in the stored metadata links a clip to the one it continues from, so a multi-clip sequence cannot be reassembled after a reload. Add a `continued_from` file ID to the generation metadata if stitching or sequence views are ever wanted.
