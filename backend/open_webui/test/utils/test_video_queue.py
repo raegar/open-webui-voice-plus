@@ -671,12 +671,19 @@ def test_only_a_rendering_video_can_be_stopped(comfy_client):
     submit(str(finished))
     videos.VIDEO_GENERATION_JOBS[str(finished)].update(status="completed", prompt_id="prompt-4")
 
-    for job_id in (portrait, finished):
-        assert answered(
+    def stop(job_id):
+        return answered(
             videos.cancel_video_generation_job(
                 comfy_request(), job_id, studio_user(), interrupt=True
             )
-        ) == not_stoppable
+        )
+
+    assert stop(portrait) == not_stoppable
+    # Stop pressed on a list a few seconds old: the clip ended first.
+    assert stop(finished) == (
+        409,
+        "That generation had already ended, so there was nothing to stop.",
+    )
     assert comfy_client.created == []
 
 

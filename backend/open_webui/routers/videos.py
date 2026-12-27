@@ -1103,9 +1103,16 @@ async def cancel_video_generation_job(
             )
         return _public_video_job(key, job)
     if job["status"] != "queued":
+        # The studio's list can be a few seconds old, so Stop can land on a clip
+        # that has just ended. Saying it is "not waiting" would read as a refusal.
+        ended = interrupt and job["status"] in VIDEO_JOB_DONE_STATES
         raise HTTPException(
             status_code=409,
-            detail="Only a generation that is still waiting can be cancelled.",
+            detail=(
+                "That generation had already ended, so there was nothing to stop."
+                if ended
+                else "Only a generation that is still waiting can be cancelled."
+            ),
         )
     # The worker skips anything no longer queued, so the entry can stay on the
     # asyncio queue rather than being fished out of the middle of it.
