@@ -538,6 +538,18 @@
 		if (document.visibilityState === 'visible') syncSavedChat();
 	};
 
+	// Voice mode keeps the microphone closed for a reply until it hears chat:finish.
+	// Only a reply that completes sends it from the completion handler, so a reply
+	// that fails, is cancelled or is stopped has it sent from here.
+	const dispatchChatFinish = (id) => {
+		if (!id) return;
+		eventTarget.dispatchEvent(
+			new CustomEvent('chat:finish', {
+				detail: { id, content: history.messages[id]?.content ?? '' }
+			})
+		);
+	};
+
 	const chatEventHandler = async (event, cb) => {
 		console.log(event);
 
@@ -568,6 +580,7 @@
 					// Set all response messages to done
 					for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
 						history.messages[messageId].done = true;
+						dispatchChatFinish(messageId);
 					}
 				} else if (type === 'chat:message:delta' || type === 'message') {
 					message.content += data.content;
@@ -2426,6 +2439,7 @@
 
 			history.messages[responseMessageId] = responseMessage;
 			history.currentId = responseMessageId;
+			dispatchChatFinish(responseMessageId);
 
 			return null;
 		});
@@ -2486,6 +2500,7 @@
 		}
 
 		history.messages[responseMessage.id] = responseMessage;
+		dispatchChatFinish(responseMessage.id);
 	};
 
 	const stopResponse = async () => {
@@ -2504,10 +2519,12 @@
 			if (responseMessage.parentId && history.messages[responseMessage.parentId]) {
 				for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
 					history.messages[messageId].done = true;
+					dispatchChatFinish(messageId);
 				}
 			}
 
 			history.messages[history.currentId] = responseMessage;
+			dispatchChatFinish(history.currentId);
 
 			if (autoScroll) {
 				scrollToBottom();
