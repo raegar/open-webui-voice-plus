@@ -188,7 +188,7 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	// LoRA path. With both off the graph is exactly the known-good 20-step
 	// res_multistep one, so returning to it needs no rebuild. Turbo defaults on: it
 	// is the speed win and has tested clean. Sampler settings are the same for every
-	// combination, so toggling one changes only which weights load.
+	// combination apart from the step count, which follows the turbo box (below).
 	// Motion slot: off, or one of the interchangeable motion LoRAs.
 	let motionLoraChoice: 'off' | 'hmmotion' | 'm3_unlocked' | 'unlocked_v3' = 'off';
 	$: motionLora = motionLoraChoice !== 'off';
@@ -196,8 +196,11 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	let styleLoraChoice: 'off' | 'flat_anime' | 'astro_realism' = 'off';
 	let detailLoraChoice: 'off' | 'synthp' = 'off';
 	let turboLora = true;
-	// Sampler steps while any LoRA is on. Twelve is what every earlier clip used.
-	let samplerSteps: SamplerSteps = 12;
+	// Sampler steps while any LoRA is on. Turbo was made for eight, so ticking it
+	// picks eight and unticking it picks twelve, which the other LoRAs were set up
+	// for. Only the tick box moves it: a choice made in Steps afterwards stays.
+	const stepsForTurbo = (turbo: boolean): SamplerSteps => (turbo ? 8 : 12);
+	let samplerSteps: SamplerSteps = stepsForTurbo(turboLora);
 	// ComfyUI's sparse attention patch: quicker, off unless ticked for this visit.
 	let sparseAttention = false;
 	$: loraPathActive =
@@ -2127,6 +2130,7 @@ Write the complete revised brief now.`
 									type="checkbox"
 									class="mt-0.5 size-3.5 accent-gray-700"
 									bind:checked={turboLora}
+									on:change={() => (samplerSteps = stepsForTurbo(turboLora))}
 								/>
 								<span>
 									<span class="font-medium">Turbo LoRA</span>
@@ -2276,7 +2280,7 @@ Write the complete revised brief now.`
 								</div>
 								<span class="mt-0.5 block text-gray-500">
 									{loraPathActive
-										? '12 is the setting used until now. 8 is what the turbo LoRA was made for and takes about 30% less time: a 10-second 0.4 MP clip measured 190 s against 270 s.'
+										? 'Ticking the turbo LoRA picks 8, which it was made for, and unticking it picks 12; either can be changed here afterwards. 8 takes about 30% less time: a 10-second 0.4 MP clip measured 190 s against 270 s.'
 										: 'No effect with every LoRA off.'}
 								</span>
 								{#if loraPathActive && samplerSteps === 8 && workflowMode === 'reference'}
@@ -2305,7 +2309,7 @@ Write the complete revised brief now.`
 							</label>
 							<p class="text-[11px] text-gray-500">
 								{loraPathActive
-									? `euler / ${samplerSteps} steps / shift 6 — the same for every combination, so switching one changes only which weights load.`
+									? `euler / ${samplerSteps} steps / shift 6. Only the turbo box moves the step count; the other LoRAs change only which weights load.`
 									: 'All off: the original 20-step res_multistep result.'}
 							</p>
 						</div>

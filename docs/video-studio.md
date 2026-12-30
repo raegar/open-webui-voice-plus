@@ -67,15 +67,19 @@ UNet -> [hmmotion 1.0] -> [turbo 0.5] -> MiniMaxH3SigmaShift(video 6, audio 3)
      -> BasicGuider + BasicScheduler
 ```
 
-Any LoRA on gives `euler` at 12 steps. **Those sampler settings are identical
+Any LoRA on gives `euler` at 12 steps, unless the request asks for 8 (see Steps below). **Those sampler settings are identical
 for every combination on purpose**: toggling one LoRA then changes only which
 weights load, so an A/B isolates the LoRA rather than confounding it with a step
 count change. The figures come from the hmmotion recommendation; turbo is an
 8-step distillation being run at 12, which is safe but more steps than its design
 point. A test asserts the settings match across all three on-combinations of motion and turbo.
 
-**Steps** is the one sampler setting the studio lets a request change: 12 (the default, and
-what every clip before 2026-12-30 used) or 8, the turbo LoRA's design point. It is the `steps`
+**Steps** is the one sampler setting the studio lets a request change: 12 (what every clip
+before 2026-12-30 used) or 8, the turbo LoRA's design point. In the studio the choice follows
+the Turbo LoRA tick box: ticking it picks 8 and unticking it picks 12, and since turbo starts
+ticked the page opens on 8. Only the tick box moves it, so a choice made in Steps afterwards
+stays until turbo is next toggled. The server's own default, used when a request leaves `steps`
+out (a video asked for in a regular chat does), is still 12. It is the `steps`
 form field, `MOTION_STEP_CHOICES` in `comfyui.py`, and it is recorded in the clip's
 metadata beside the LoRA settings. Like them, it is not changed by loading an earlier clip's
 settings. With every LoRA off it has no effect: that graph keeps
