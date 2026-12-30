@@ -1,6 +1,30 @@
 import { describe, expect, it } from 'vitest';
 
-import { SCENE_CRAFT_RULES, countSpokenLines, dialogueLineBudget } from './sceneCraft';
+import {
+	SCENE_CRAFT_RULES,
+	countSpokenLines,
+	dialogueLineBudget,
+	sceneCraftSystemRules,
+	spokenLinesConstraint
+} from './sceneCraft';
+
+describe('the detailed drafting option', () => {
+	it('adds nothing to the drafting request while it is off', () => {
+		expect(sceneCraftSystemRules(false)).toBe('');
+		expect(spokenLinesConstraint(false, 10)).toBe('');
+	});
+
+	it('appends the rules to the system prompt as their own paragraph when on', () => {
+		expect(sceneCraftSystemRules(true)).toBe(`\n\n${SCENE_CRAFT_RULES}`);
+	});
+
+	it('gives the spoken-line limit as one whole constraint line when on', () => {
+		expect(spokenLinesConstraint(true, 10)).toBe(
+			'- Separate spoken lines: 2 at most, each short, with a beat left after it for a reaction\n'
+		);
+		expect(spokenLinesConstraint(true, 15)).toContain('3 at most');
+	});
+});
 
 describe('dialogueLineBudget', () => {
 	it('allows one spoken line for each five seconds', () => {

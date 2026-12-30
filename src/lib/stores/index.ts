@@ -269,6 +269,8 @@ type Settings = {
 	// Fork additions: Video Studio and character library preferences.
 	videoPromptModel?: string;
 	videoPromptUseChatModel?: boolean;
+	// Draft with the fuller rules for writing a scene. Off unless set.
+	videoPromptDetailedDrafting?: boolean;
 	characterDescriptionModel?: string;
 	characterVisionModel?: string;
 	autoTrackCharacterState?: boolean;

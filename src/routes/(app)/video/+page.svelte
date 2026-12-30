@@ -13,9 +13,10 @@
 	import { createJobId } from '$lib/utils/videoStudio/jobId';
 	import { modelToPersist } from '$lib/utils/videoStudio/promptModel';
 	import {
-		SCENE_CRAFT_RULES,
 		countSpokenLines,
-		dialogueLineBudget
+		dialogueLineBudget,
+		sceneCraftSystemRules,
+		spokenLinesConstraint
 	} from '$lib/utils/videoStudio/sceneCraft';
 	import { createSentBriefs } from '$lib/utils/videoStudio/sentBriefs';
 	import {
@@ -133,9 +134,7 @@ Each segment is 1-3 present-tense sentences describing observable motion rather 
 
 Frame pixels are unavailable to you. Never invent their contents. A first-frame workflow must begin exactly at the supplied frame and develop forward. A first-and-last workflow must describe a plausible continuous path that starts exactly at the first frame and lands exactly at the last frame. Treat duration and aspect ratio as hard constraints.
 
-Never describe lipstick as smudged or smeared, and never describe skin, cheeks, or a face as flushed: the video model renders both badly. This holds even when the reference sheet or the conversation mentions them - describe the lipstick simply as worn, and leave any change in skin colour out.
-
-${SCENE_CRAFT_RULES}`;
+Never describe lipstick as smudged or smeared, and never describe skin, cheeks, or a face as flushed: the video model renders both badly. This holds even when the reference sheet or the conversation mentions them - describe the lipstick simply as worn, and leave any change in skin colour out.`;
 
 	const REFERENCE_PROMPT_SYSTEM = `You are an expert prompt engineer for MiniMax H3 Ref2VA. Turn the user's scenario and reference-image descriptions into a structurally compatible prompt that drives both video and audio. Output ONLY the formatted prompt.
 
@@ -159,9 +158,7 @@ Speech obeys real time and cannot be sped up. Keep the total spoken words across
 
 Every person visible in a shot needs described behaviour for the whole of that shot. Someone who is not speaking is never idle: state where they are looking, what their face does as they listen, how they are holding themselves, and at least one small physical response - a shift of weight, a breath, a slow nod, a hand tightening. Reactions run at the same time as the speaker rather than after them, so they cost no runtime and never justify an extra shot or an extra line of dialogue. A character left undescribed renders as a blank stare into the middle distance. ${LISTENER_FACE_RULE}
 
-Never describe lipstick as smudged or smeared, and never describe skin, cheeks, or a face as flushed: the video model renders both badly. This holds even when the reference sheet or the conversation mentions them - describe the lipstick simply as worn, and leave any change in skin colour out.
-
-${SCENE_CRAFT_RULES}`;
+Never describe lipstick as smudged or smeared, and never describe skin, cheeks, or a face as flushed: the video model renders both badly. This holds even when the reference sheet or the conversation mentions them - describe the lipstick simply as worn, and leave any change in skin colour out.`;
 
 	let loaded = false;
 	let selectedModelId = '';
@@ -171,6 +168,9 @@ ${SCENE_CRAFT_RULES}`;
 	// The creative direction is one character's turn, so it rarely says what anyone
 	// else is doing; when true the draft is told to stage the rest of the cast too.
 	let directWholeCast = false;
+	// The fuller rules for writing a scene, with a limit on separate spoken lines.
+	// Off by default: the draft is then asked for exactly as it was before they existed.
+	let detailedDrafting = false;
 	let savingModelPreference = false;
 	// Guards the persist watcher: set whenever the model is changed for us (initial
 	// load, or a scene handoff) so those do not overwrite the saved default.
@@ -403,6 +403,7 @@ This is far too short to tell the whole scene, so do not try. Edit the creative 
 				...$settings,
 				videoPromptUseChatModel: useChatModel,
 				videoPromptDirectWholeCast: directWholeCast,
+				videoPromptDetailedDrafting: detailedDrafting,
 				videoPromptModel: modelToPersist(
 					selectedModelId,
 					$settings?.videoPromptModel,
@@ -896,6 +897,7 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 		// Captured now, so changing the dropdown mid-draft cannot mislabel the result.
 		const styleForDraft = videoStyle;
 		const povForDraft = povSubject;
+		const detailedForDraft = detailedDrafting;
 		const styleSection = videoStyleDirection(styleForDraft, { povSubject: povForDraft });
 		const wholeCastSection = directWholeCast ? ensembleDirection(sceneCastNames, povForDraft) : '';
 		try {
@@ -905,7 +907,9 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 				messages: [
 					{
 						role: 'system',
-						content: workflowMode === 'reference' ? REFERENCE_PROMPT_SYSTEM : TIMELINE_PROMPT_SYSTEM
+						content:
+							(workflowMode === 'reference' ? REFERENCE_PROMPT_SYSTEM : TIMELINE_PROMPT_SYSTEM) +
+							sceneCraftSystemRules(detailedForDraft)
 					},
 					{
 						role: 'user',
@@ -918,8 +922,7 @@ Hard constraints:
 - Workflow: ${workflowLabel()}
 - Spoken words: ${speechBudget(duration)} at most, counted across every <d> tag combined
 - Shots containing dialogue: ${dialogueShotBudget(duration)} at most
-- Separate spoken lines: ${dialogueLineBudget(duration)} at most, each short, with a beat left after it for a reaction
-${shortClipDirection(duration, workflowMode)}${
+${spokenLinesConstraint(detailedForDraft, duration)}${shortClipDirection(duration, workflowMode)}${
 							styleSection
 								? `
 ${styleSection}
@@ -1017,7 +1020,7 @@ Write the final MiniMax H3 production brief now.`
 				toast.warning(
 					`Draft ready, but it has ${spokenWords} spoken words for a ${duration}s clip (budget ${budget}). Speech that overruns the clip comes out garbled - trim the dialogue or raise the duration before generating.`
 				);
-			} else if (spokenLines > lineBudget) {
+			} else if (detailedForDraft && spokenLines > lineBudget) {
 				// The video model speaks every line it is given, so too many short lines
 				// are rushed even when the word count fits.
 				toast.warning(
@@ -1074,6 +1077,7 @@ You are now revising a brief that already exists, not drafting a new one. The us
 						role: 'system',
 						content:
 							(workflowMode === 'reference' ? REFERENCE_PROMPT_SYSTEM : TIMELINE_PROMPT_SYSTEM) +
+							sceneCraftSystemRules(detailedDrafting) +
 							REVISION_RULES
 					},
 					{
@@ -1094,8 +1098,7 @@ Hard constraints:
 - Workflow: ${workflowLabel()}
 - Spoken words: ${speechBudget(duration)} at most, counted across every <d> tag combined
 - Shots containing dialogue: ${dialogueShotBudget(duration)} at most
-- Separate spoken lines: ${dialogueLineBudget(duration)} at most, each short, with a beat left after it for a reaction
-${
+${spokenLinesConstraint(detailedDrafting, duration)}${
 	sheetInUse
 		? `
 Reference sheet the brief was drafted from. Consult it only where a requested change needs it, for example to cite the right <Picture N> or <Audio N> tag for someone the change brings in or gives a line to:
@@ -1667,6 +1670,7 @@ Write the complete revised brief now.`
 		}
 		useChatModel = $settings?.videoPromptUseChatModel ?? true;
 		directWholeCast = $settings?.videoPromptDirectWholeCast ?? false;
+		detailedDrafting = $settings?.videoPromptDetailedDrafting ?? false;
 		// A saved default wins over the generic chat defaults, but only if the model
 		// still exists; a deleted model would otherwise leave the selector empty.
 		const savedModel = $settings?.videoPromptModel;
@@ -2285,23 +2289,43 @@ Write the complete revised brief now.`
 						on:input={markPromptForReview}
 					></textarea>
 					<div class="mt-3 flex items-center justify-between gap-3">
-						<label
-							class="flex items-start gap-2 text-xs"
-							title="The creative direction is one character's turn. With this on, the draft also writes what everyone else in the scene is doing and how they react to it."
-						>
-							<input
-								type="checkbox"
-								class="mt-0.5 size-3.5 accent-gray-700"
-								bind:checked={directWholeCast}
-								on:change={persistModelPreference}
-							/>
-							<span>
-								<span class="font-medium">Direct the whole cast</span>
-								<span class="block text-gray-500"
-									>Write reactions for the other characters too. Applies on the next draft.</span
-								>
-							</span>
-						</label>
+						<div class="flex flex-col gap-2">
+							<label
+								class="flex items-start gap-2 text-xs"
+								title="The creative direction is one character's turn. With this on, the draft also writes what everyone else in the scene is doing and how they react to it."
+							>
+								<input
+									type="checkbox"
+									class="mt-0.5 size-3.5 accent-gray-700"
+									bind:checked={directWholeCast}
+									on:change={persistModelPreference}
+								/>
+								<span>
+									<span class="font-medium">Direct the whole cast</span>
+									<span class="block text-gray-500"
+										>Write reactions for the other characters too. Applies on the next draft.</span
+									>
+								</span>
+							</label>
+							<label
+								class="flex items-start gap-2 text-xs"
+								title="With this on, the draft settles one believable world for the clip, starting with a reason for the camera to be there, describes a specific place, gives every second something concrete to show, scripts or silences background voices, and keeps to one spoken line for each five seconds. With it off, drafting works as it did before. It applies at every resolution."
+							>
+								<input
+									type="checkbox"
+									class="mt-0.5 size-3.5 accent-gray-700"
+									bind:checked={detailedDrafting}
+									on:change={persistModelPreference}
+								/>
+								<span>
+									<span class="font-medium">Detailed drafting</span>
+									<span class="block text-gray-500"
+										>One believable world, no empty time, fewer spoken lines. Applies on the next
+										draft.</span
+									>
+								</span>
+							</label>
+						</div>
 						<button
 							class="shrink-0 rounded-xl px-4 py-2 text-sm font-medium disabled:cursor-not-allowed {productionPrompt
 								? 'bg-black text-white disabled:opacity-40 dark:bg-white dark:text-black'

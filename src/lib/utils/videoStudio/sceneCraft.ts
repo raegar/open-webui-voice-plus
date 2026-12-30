@@ -24,6 +24,20 @@ export const SCENE_CRAFT_RULES = `Writing the scene:
  */
 export const dialogueLineBudget = (seconds: number): number => Math.max(1, Math.round(seconds / 5));
 
+// The rules and the spoken-line limit are one option, off unless the owner ticks it.
+// With it off both functions below add nothing, so the drafting request is exactly the
+// one sent before the rules existed.
+
+/** The rules as the tail of a drafting system prompt. */
+export const sceneCraftSystemRules = (enabled: boolean): string =>
+	enabled ? `\n\n${SCENE_CRAFT_RULES}` : '';
+
+/** The hard-constraint line giving the spoken-line limit, with its line break. */
+export const spokenLinesConstraint = (enabled: boolean, seconds: number): string =>
+	enabled
+		? `- Separate spoken lines: ${dialogueLineBudget(seconds)} at most, each short, with a beat left after it for a reaction\n`
+		: '';
+
 /**
  * Spoken lines in a brief: one per <d> tag. Timeline briefs carry speech as plain
  * prose, which cannot be counted reliably, so they count as none.
