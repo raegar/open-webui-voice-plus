@@ -12,6 +12,11 @@
 	} from '$lib/utils/videoStudio/jobTracking';
 	import { createJobId } from '$lib/utils/videoStudio/jobId';
 	import { modelToPersist } from '$lib/utils/videoStudio/promptModel';
+	import {
+		SCENE_CRAFT_RULES,
+		countSpokenLines,
+		dialogueLineBudget
+	} from '$lib/utils/videoStudio/sceneCraft';
 	import { createSentBriefs } from '$lib/utils/videoStudio/sentBriefs';
 	import {
 		MAX_REFERENCE_IMAGES,
@@ -126,7 +131,9 @@ Each segment is 1-3 present-tense sentences describing observable motion rather 
 
 Frame pixels are unavailable to you. Never invent their contents. A first-frame workflow must begin exactly at the supplied frame and develop forward. A first-and-last workflow must describe a plausible continuous path that starts exactly at the first frame and lands exactly at the last frame. Treat duration and aspect ratio as hard constraints.
 
-Never describe lipstick as smudged or smeared, and never describe skin, cheeks, or a face as flushed: the video model renders both badly. This holds even when the reference sheet or the conversation mentions them - describe the lipstick simply as worn, and leave any change in skin colour out.`;
+Never describe lipstick as smudged or smeared, and never describe skin, cheeks, or a face as flushed: the video model renders both badly. This holds even when the reference sheet or the conversation mentions them - describe the lipstick simply as worn, and leave any change in skin colour out.
+
+${SCENE_CRAFT_RULES}`;
 
 	const REFERENCE_PROMPT_SYSTEM = `You are an expert prompt engineer for MiniMax H3 Ref2VA. Turn the user's scenario and reference-image descriptions into a structurally compatible prompt that drives both video and audio. Output ONLY the formatted prompt.
 
@@ -150,7 +157,9 @@ Speech obeys real time and cannot be sped up. Keep the total spoken words across
 
 Every person visible in a shot needs described behaviour for the whole of that shot. Someone who is not speaking is never idle: state where they are looking, what their face does as they listen, how they are holding themselves, and at least one small physical response - a shift of weight, a breath, a slow nod, a hand tightening. Reactions run at the same time as the speaker rather than after them, so they cost no runtime and never justify an extra shot or an extra line of dialogue. A character left undescribed renders as a blank stare into the middle distance. ${LISTENER_FACE_RULE}
 
-Never describe lipstick as smudged or smeared, and never describe skin, cheeks, or a face as flushed: the video model renders both badly. This holds even when the reference sheet or the conversation mentions them - describe the lipstick simply as worn, and leave any change in skin colour out.`;
+Never describe lipstick as smudged or smeared, and never describe skin, cheeks, or a face as flushed: the video model renders both badly. This holds even when the reference sheet or the conversation mentions them - describe the lipstick simply as worn, and leave any change in skin colour out.
+
+${SCENE_CRAFT_RULES}`;
 
 	let loaded = false;
 	let selectedModelId = '';
@@ -907,6 +916,7 @@ Hard constraints:
 - Workflow: ${workflowLabel()}
 - Spoken words: ${speechBudget(duration)} at most, counted across every <d> tag combined
 - Shots containing dialogue: ${dialogueShotBudget(duration)} at most
+- Separate spoken lines: ${dialogueLineBudget(duration)} at most, each short, with a beat left after it for a reaction
 ${shortClipDirection(duration, workflowMode)}${
 							styleSection
 								? `
@@ -999,9 +1009,17 @@ Write the final MiniMax H3 production brief now.`
 			// check the result and say so before four minutes of render proves it the hard way.
 			const spokenWords = countSpokenWords(productionPrompt);
 			const budget = speechBudget(duration);
+			const spokenLines = countSpokenLines(productionPrompt);
+			const lineBudget = dialogueLineBudget(duration);
 			if (spokenWords > budget) {
 				toast.warning(
 					`Draft ready, but it has ${spokenWords} spoken words for a ${duration}s clip (budget ${budget}). Speech that overruns the clip comes out garbled - trim the dialogue or raise the duration before generating.`
+				);
+			} else if (spokenLines > lineBudget) {
+				// The video model speaks every line it is given, so too many short lines
+				// are rushed even when the word count fits.
+				toast.warning(
+					`Draft ready, but it has ${spokenLines} spoken lines for a ${duration}s clip (room for ${lineBudget}). Every line gets spoken, so extra ones are rushed - cut a line or raise the duration before generating.`
 				);
 			} else if (!avoidedLeft.length) {
 				toast.success('Draft ready. Review it, then generate.');
@@ -1074,6 +1092,7 @@ Hard constraints:
 - Workflow: ${workflowLabel()}
 - Spoken words: ${speechBudget(duration)} at most, counted across every <d> tag combined
 - Shots containing dialogue: ${dialogueShotBudget(duration)} at most
+- Separate spoken lines: ${dialogueLineBudget(duration)} at most, each short, with a beat left after it for a reaction
 ${
 	sheetInUse
 		? `
@@ -2500,6 +2519,10 @@ Write the complete revised brief now.`
 					>
 						<p>
 							Reference mode uses the dedicated Ref2VA model and supports up to 9 ordered images.
+						</p>
+						<p class="mt-2">
+							Use reference pictures lit like the scene. Daylight pictures in a night scene tend
+							to come out blotchy, with heavy outlines.
 						</p>
 						<p class="mt-2">
 							The normal chat pipeline remains text-only for video generation; frame and reference
