@@ -2280,9 +2280,10 @@ Write the complete revised brief now.`
 										: 'No effect with every LoRA off.'}
 								</span>
 								{#if loraPathActive && samplerSteps === 8 && workflowMode === 'reference'}
-									<span class="mt-0.5 block text-amber-700 dark:text-amber-400">
-										With reference pictures, 8 steps came out smeared or mesh-patterned in every
-										test, whatever the seed. 12 was clean.
+									<span class="mt-0.5 block text-gray-500">
+										With reference pictures, 8 steps has been clean in some clips and smeared or
+										mesh-patterned in others. If a clip comes out that way, 12 steps fixed it
+										where a new seed did not.
 									</span>
 								{/if}
 							</fieldset>

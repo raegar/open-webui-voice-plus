@@ -18,7 +18,7 @@ Open items, gathered in one place. The first section is the Video Studio list ke
 - Continuation chains are not recorded anywhere. Nothing in the stored metadata links a clip to the one it continues from, so a multi-clip sequence cannot be reassembled after a reload. Add a `continued_from` file ID to the generation metadata if stitching or sequence views are ever wanted.
 - `ref_image_size` is fixed at `match`; see [video-studio.md](video-studio.md#not-yet-exposed-ref_image_size).
 - ComfyUI 0.50.0 logs a deprecation warning for every request made without the `/api` prefix and says those routes will be removed. Video Studio's client, `scripts/deploy.sh` and the host's `watchdog_guard.ps1` now ask under `/api`. Upstream's own image client (`utils/images/comfyui.py` and the `/object_info` calls in `routers/images.py`) still uses the bare routes; the fork does not use it for Video Studio or portraits.
-- 8 steps is unreliable with reference pictures; the studio warns but does not prevent it. See [video-studio.md](video-studio.md) under Steps.
+- 8 steps with reference pictures has come out clean in some clips and smeared in others; the studio shows a hint and does not prevent it. See [video-studio.md](video-studio.md) under Steps.
 
 ## Left open by the review of 2026-12-25
 

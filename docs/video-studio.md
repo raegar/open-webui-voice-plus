@@ -85,10 +85,14 @@ faces and hands included; motion and sound were not judged. The same clip at 8 s
 at strength 1.0 instead of 0.5 took the same 190 s and looked slightly crisper in stills; turbo's
 strength is not a setting yet.
 
-Later tests the same day found where 8 steps falls down. In reference mode it came out smeared
-or covered in a mesh pattern in four clips out of four (0.2 MP with three seeds, at turbo
-strength 0.5 and 1.0, and 0.4 MP with one), where 12 steps on the same seed was clean; the
-studio shows a warning when 8 steps and reference pictures are chosen together. In text mode
+Later tests the same day found that 8 steps is less dependable in reference mode. With one
+reference picture (a frame taken from a rendered clip) and one voice, a garden clip came out
+smeared or covered in a mesh pattern four times out of four (0.2 MP with three seeds, at turbo
+strength 0.5 and 1.0, and 0.4 MP with one), where 12 steps on the same seed was clean. The
+owner's own run the same evening, with four pictures of two subjects plus a voice at 0.2 MP,
+8 steps and sparse attention, was clean and took 91 s. So it depends on the references or the
+subject, not on reference mode as such; the studio shows a hint beside Steps saying that 12
+steps is the fix when a reference clip comes out that way. In text mode
 one seed of three gave a mesh-patterned hedge at 0.2 MP and the other two were clean, so there
 a new seed is the fix. ComfyUI 0.31.0 and 0.50.0 gave the same pictures for the same workflow
 and seed, so none of this came from the update.
