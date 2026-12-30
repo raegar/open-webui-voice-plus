@@ -66,6 +66,7 @@
 	const isMegapixels = (value: unknown): value is Megapixels =>
 		value === 0.2 || value === 0.4 || value === 0.8;
 	type Duration = 3 | 5 | 10 | 15;
+	type SamplerSteps = 8 | 12;
 	type FrameAsset = {
 		name: string;
 		type: string;
@@ -195,6 +196,10 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	let styleLoraChoice: 'off' | 'flat_anime' | 'astro_realism' = 'off';
 	let detailLoraChoice: 'off' | 'synthp' = 'off';
 	let turboLora = true;
+	// Sampler steps while any LoRA is on. Twelve is what every earlier clip used.
+	let samplerSteps: SamplerSteps = 12;
+	$: loraPathActive =
+		motionLora || turboLora || styleLoraChoice !== 'off' || detailLoraChoice !== 'off';
 	let duration: Duration = 10;
 	let seed: string | number | null = '';
 	let videoStyle: VideoStyleId = DEFAULT_VIDEO_STYLE;
@@ -1457,6 +1462,7 @@ Write the complete revised brief now.`
 				...(styleLoraChoice !== 'off' ? { style_lora: styleLoraChoice } : {}),
 				...(detailLoraChoice !== 'off' ? { detail_lora: detailLoraChoice } : {}),
 				turbo_lora: turboLora,
+				steps: samplerSteps,
 				aspect_ratio: aspectRatio,
 				megapixels,
 				duration,
@@ -2241,9 +2247,39 @@ Write the complete revised brief now.`
 									Subject detail. Stacks with motion, style and turbo. Strength 1.0.
 								</span>
 							</fieldset>
+							<fieldset class="text-xs" disabled={!loraPathActive}>
+								<legend class="font-medium">Steps</legend>
+								<div class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+									<label class="flex items-center gap-1.5">
+										<input
+											type="radio"
+											name="sampler-steps"
+											value={12}
+											class="size-3.5 accent-gray-700"
+											bind:group={samplerSteps}
+										/>
+										12
+									</label>
+									<label class="flex items-center gap-1.5">
+										<input
+											type="radio"
+											name="sampler-steps"
+											value={8}
+											class="size-3.5 accent-gray-700"
+											bind:group={samplerSteps}
+										/>
+										8 - faster
+									</label>
+								</div>
+								<span class="mt-0.5 block text-gray-500">
+									{loraPathActive
+										? '12 is the setting used until now. 8 is what the turbo LoRA was made for and takes about 30% less time: a 10-second 0.4 MP clip measured 190 s against 270 s.'
+										: 'No effect with every LoRA off.'}
+								</span>
+							</fieldset>
 							<p class="text-[11px] text-gray-500">
-								{motionLora || turboLora || styleLoraChoice !== 'off' || detailLoraChoice !== 'off'
-									? 'euler / 12 steps / shift 6 — the same for every combination, so switching one changes only which weights load.'
+								{loraPathActive
+									? `euler / ${samplerSteps} steps / shift 6 — the same for every combination, so switching one changes only which weights load.`
 									: 'All off: the original 20-step res_multistep result.'}
 							</p>
 						</div>

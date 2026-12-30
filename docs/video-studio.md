@@ -74,6 +74,17 @@ count change. The figures come from the hmmotion recommendation; turbo is an
 8-step distillation being run at 12, which is safe but more steps than its design
 point. A test asserts the settings match across all three on-combinations of motion and turbo.
 
+**Steps** is the one sampler setting the studio lets a request change: 12 (the default, and
+what every clip before 2026-12-30 used) or 8, the turbo LoRA's design point. It is the `steps`
+form field, `MOTION_STEP_CHOICES` in `comfyui.py`, and it is recorded in the clip's
+metadata beside the LoRA settings. Like them, it is not changed by loading an earlier clip's
+settings. With every LoRA off it has no effect: that graph keeps
+its own 20 steps. Measured on the host's card with one made-up 10-second 16:9 clip at 0.4 MP,
+turbo on, same seed: 270 s at 12 steps and 190 s at 8. Stills from the two looked equally clean,
+faces and hands included; motion and sound were not judged. The same clip at 8 steps with turbo
+at strength 1.0 instead of 0.5 took the same 190 s and looked slightly crisper in stills; turbo's
+strength is not a setting yet.
+
 Absent LoRAs are skipped rather than bypassed, so turbo-only chains straight from
 the UNet with no hmmotion node present. LoRA files live in
 `C:\AI\ComfyUI-H3\models\loras\`. Node ids differ between the text and reference
@@ -91,7 +102,6 @@ appears when motion and turbo are both off. Deeper fallbacks: image `open-webui-
 A public write-up by an H3 user (about 1,750 clips on a 16 GB card, December 2026) prompted the 0.8 MP level and the drafting rules. What it also used, and what each would need here:
 
 - **Sparse attention.** ComfyUI gained a core, experimental "Block Sparse Attention" node in September 2026 (`comfy_extras/nodes_sparse_attention.py`), with MiniMax H3 the first model supported. The write-up reports 0.8 MP falling from about 11 to 6.5 minutes with no visible difference on fixed seeds. The host's ComfyUI is version 0.31.0 and predates the node, so this needs a ComfyUI update first.
-- **Eight steps.** The turbo LoRA is an 8-step distillation and the write-up runs 8 steps in one pass. Here every LoRA path runs 12 (see above). Eight would cut a third off the render time; whether turbo at strength 0.5 holds up at 8 steps has not been looked at.
 - **Frame interpolation.** `FrameInterpolationModelLoader` and `FrameInterpolate` are core nodes and present on the host, but `models/frame_interpolation/` is empty. The documented model is `film_net_fp16.safetensors` from the `Comfy-Org/frame_interpolation` repository. The graph would decode, interpolate, and create the video at the multiplied frame rate.
 - **Upscaling.** `UpscaleModelLoader` and `ImageUpscaleWithModel` are present; `models/upscale_models/` is empty. The write-up's face-aware upscaler is its author's own tool and is not available.
 - **Other checkpoints.** The write-up uses a community fine-tune in place of the stock int8 model. The graph builder names the stock files; nothing else has been tried.
@@ -147,7 +157,7 @@ Generation:
 POST /api/v1/videos/generations
 ```
 
-Form fields include `prompt`, `mode` (`text` or `reference`), `aspect_ratio`, `megapixels` (`0.2`, `0.4` or `0.8`), `duration` (`3`, `5`, `10`, or `15`), `seed`, optional `first_frame_data_url`, optional `last_frame_data_url`, ordered `reference_image_data_urls` (or ordered `reference_images`, each `{file_id}` for a picture already on the server or `{data_url}` for a fresh one, which the studio uses so library pictures are not re-uploaded), voice references as `reference_audio_data_urls` or `reference_audio_file_ids`, and optional chat/message IDs. First-frame and first/last-frame workflows use `mode=text` and are inferred from the supplied frame fields. The LoRA fields are `turbo_lora`, `motion_lora`, `motion_lora_variant`, `style_lora` and `detail_lora`; `style` and `pov_subject` record the filming style the brief was drafted with.
+Form fields include `prompt`, `mode` (`text` or `reference`), `aspect_ratio`, `megapixels` (`0.2`, `0.4` or `0.8`), `duration` (`3`, `5`, `10`, or `15`), `steps` (`8` or `12`), `seed`, optional `first_frame_data_url`, optional `last_frame_data_url`, ordered `reference_image_data_urls` (or ordered `reference_images`, each `{file_id}` for a picture already on the server or `{data_url}` for a fresh one, which the studio uses so library pictures are not re-uploaded), voice references as `reference_audio_data_urls` or `reference_audio_file_ids`, and optional chat/message IDs. First-frame and first/last-frame workflows use `mode=text` and are inferred from the supplied frame fields. The LoRA fields are `turbo_lora`, `motion_lora`, `motion_lora_variant`, `style_lora` and `detail_lora`; `style` and `pov_subject` record the filming style the brief was drafted with.
 
 Image data URLs are validated as PNG/JPEG/WebP and capped at 25 MB. A last frame requires a first frame. Raw data URLs are never written to generation metadata. Stored metadata includes prompt, mode, dimensions/settings, seed, frame-presence flags, and ownership.
 

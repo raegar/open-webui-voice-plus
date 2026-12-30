@@ -26,6 +26,8 @@ export type VideoGenerationOptions = {
 	// Subject-matter LoRA in a third slot; stacks with motion, style and turbo.
 	detail_lora?: 'synthp';
 	turbo_lora?: boolean;
+	// Sampler steps while any LoRA is on. Left out, the server uses 12.
+	steps?: 8 | 12;
 };
 
 export type VideoGenerationJob = {

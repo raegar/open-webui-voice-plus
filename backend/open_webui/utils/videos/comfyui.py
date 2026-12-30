@@ -93,6 +93,10 @@ TURBO_LORA_STRENGTH = 0.5
 # Sampler settings recommended alongside the hmmotion LoRA.
 MOTION_SAMPLER = "euler"
 MOTION_STEPS = 12
+# Step counts a request may ask for on the LoRA path. Twelve is the default and the
+# figure every earlier clip used. Eight is the turbo LoRA's own design point: on the
+# host's card a 10-second 0.4 MP clip took 190 s at 8 against 270 s at 12.
+MOTION_STEP_CHOICES = (8, 12)
 MOTION_SHIFT_VIDEO = 6.0
 # Not part of the recommendation; this is MiniMaxH3SigmaShift's own default.
 MOTION_SHIFT_AUDIO = 3.0
@@ -115,6 +119,7 @@ def apply_motion_loras(
     motion_lora_variant: str = DEFAULT_MOTION_LORA_VARIANT,
     style_lora: Optional[str] = None,
     detail_lora: Optional[str] = None,
+    steps: int = MOTION_STEPS,
 ) -> dict:
     """Splice the requested LoRAs and a sigma shift between the UNet and the nodes
     that consume it, then switch the sampler to the accelerated settings.
@@ -125,7 +130,13 @@ def apply_motion_loras(
     weights are loaded, so the comparison isolates the LoRA. That holds across
     motion variants too. Every LoRA here is model-only, so the CLIP path is
     untouched.
+
+    steps is the one sampler setting a request may change, to a value in
+    MOTION_STEP_CHOICES. With every LoRA off the graph keeps its own 20 steps and
+    steps has no effect.
     """
+    if steps not in MOTION_STEP_CHOICES:
+        raise ValueError(f"Unsupported step count: {steps}")
     if style_lora is not None and style_lora not in STYLE_LORAS:
         raise ValueError(f"Unknown style LoRA: {style_lora}")
     if detail_lora is not None and detail_lora not in DETAIL_LORAS:
@@ -196,7 +207,7 @@ def apply_motion_loras(
     for node_id in model_consumer_ids:
         workflow[node_id]["inputs"]["model"] = [_SHIFT_NODE, 0]
     workflow[sampler_node_id]["inputs"]["sampler_name"] = MOTION_SAMPLER
-    workflow[scheduler_node_id]["inputs"]["steps"] = MOTION_STEPS
+    workflow[scheduler_node_id]["inputs"]["steps"] = steps
     return workflow
 
 # Width and height must be multiples of 32. 0.8 MP is the high-quality level: about
@@ -228,6 +239,7 @@ def build_minimax_h3_workflow(
     motion_lora_variant: str = DEFAULT_MOTION_LORA_VARIANT,
     style_lora: Optional[str] = None,
     detail_lora: Optional[str] = None,
+    steps: int = MOTION_STEPS,
 ) -> dict:
     try:
         width, height = RESOLUTIONS[(aspect_ratio, megapixels)]
@@ -383,6 +395,7 @@ def build_minimax_h3_workflow(
         motion_lora_variant,
         style_lora,
         detail_lora,
+        steps,
     )
 
     return workflow
@@ -401,6 +414,7 @@ def build_minimax_h3_reference_workflow(
     motion_lora_variant: str = DEFAULT_MOTION_LORA_VARIANT,
     style_lora: Optional[str] = None,
     detail_lora: Optional[str] = None,
+    steps: int = MOTION_STEPS,
 ) -> dict:
     """Build the official MiniMax H3 Ref2VA image-reference graph."""
     if not 1 <= len(reference_image_names) <= 9:
@@ -570,6 +584,7 @@ def build_minimax_h3_reference_workflow(
         motion_lora_variant,
         style_lora,
         detail_lora,
+        steps,
     )
 
     return workflow
@@ -965,6 +980,7 @@ class ComfyUIVideoClient:
         style_lora: Optional[str] = None,
         detail_lora: Optional[str] = None,
         on_queued: Optional[Callable[[str], None]] = None,
+        steps: int = MOTION_STEPS,
     ) -> tuple[bytes, str, str]:
         """Render one clip. on_queued is called with ComfyUI's prompt id as soon as
         the workflow is accepted, so the caller can tell which prompt is its job.
@@ -989,6 +1005,7 @@ class ComfyUIVideoClient:
                 style_lora,
                 detail_lora,
                 on_queued,
+                steps,
             )
 
     async def _render(
@@ -1009,6 +1026,7 @@ class ComfyUIVideoClient:
         style_lora: Optional[str],
         detail_lora: Optional[str],
         on_queued: Optional[Callable[[str], None]],
+        steps: int = MOTION_STEPS,
     ) -> tuple[bytes, str, str]:
         first_frame_name = (
             await self.upload_image(*first_frame, uploads=uploads) if first_frame else None
@@ -1040,6 +1058,7 @@ class ComfyUIVideoClient:
                 motion_lora_variant=motion_lora_variant,
                 style_lora=style_lora,
                 detail_lora=detail_lora,
+                steps=steps,
             )
         else:
             workflow = build_minimax_h3_workflow(
@@ -1055,6 +1074,7 @@ class ComfyUIVideoClient:
                 motion_lora_variant=motion_lora_variant,
                 style_lora=style_lora,
                 detail_lora=detail_lora,
+                steps=steps,
             )
         prompt_id = await self.queue_prompt(workflow)
         if on_queued is not None:

@@ -693,3 +693,10 @@ def test_the_request_takes_the_three_quality_levels_and_no_other():
         videos.CreateVideoForm(prompt="a clip", megapixels=0.6)
     # Left out, a request still renders at the level it always did.
     assert videos.CreateVideoForm(prompt="a clip").megapixels == 0.2
+
+
+def test_the_request_takes_eight_or_twelve_steps_and_defaults_to_twelve():
+    assert videos.CreateVideoForm(prompt="a clip").steps == 12
+    assert videos.CreateVideoForm(prompt="a clip", steps=8).steps == 8
+    with pytest.raises(ValueError):
+        videos.CreateVideoForm(prompt="a clip", steps=10)

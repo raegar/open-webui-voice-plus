@@ -364,6 +364,34 @@ def test_sampler_settings_are_identical_across_lora_combinations():
     assert seen == {("euler", 12)}
 
 
+def test_eight_steps_changes_the_step_count_and_nothing_else():
+    twelve = build_minimax_h3_workflow("p", "9:16", 0.4, 10, 1, turbo_lora=True)
+    eight = build_minimax_h3_workflow("p", "9:16", 0.4, 10, 1, turbo_lora=True, steps=8)
+    assert eight["105:9"]["inputs"]["steps"] == 8
+    eight["105:9"]["inputs"]["steps"] = 12
+    assert eight == twelve
+
+
+def test_eight_steps_applies_to_the_reference_workflow_too():
+    workflow = build_minimax_h3_reference_workflow(
+        "p", "9:16", 0.4, 10, 1, ["a.png"], turbo_lora=True, steps=8
+    )
+    assert workflow["124"]["inputs"]["steps"] == 8
+    assert workflow["123"]["inputs"]["sampler_name"] == "euler"
+
+
+def test_steps_have_no_effect_with_every_lora_off():
+    """The known-good graph keeps its own 20 steps whatever the request says."""
+    workflow = build_minimax_h3_workflow("p", "9:16", 0.2, 10, 1, steps=8)
+    assert workflow["105:9"]["inputs"]["steps"] == 20
+    assert workflow["105:17"]["inputs"]["sampler_name"] == "res_multistep"
+
+
+def test_an_unsupported_step_count_is_refused():
+    with pytest.raises(ValueError, match="step count"):
+        build_minimax_h3_workflow("p", "9:16", 0.2, 10, 1, turbo_lora=True, steps=10)
+
+
 def test_loras_apply_to_the_reference_workflow_too():
     workflow = build_minimax_h3_reference_workflow(
         "p", "9:16", 0.2, 10, 1, ["a.png"], motion_lora=True, turbo_lora=True

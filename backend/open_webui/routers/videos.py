@@ -82,6 +82,10 @@ class CreateVideoForm(BaseModel):
     # Optional subject-matter LoRA in a third slot; stacks with all the others.
     detail_lora: Optional[Literal["synthp"]] = None
     turbo_lora: bool = True
+    # Sampler steps on the LoRA path. Twelve is what every earlier clip used; eight
+    # is the turbo LoRA's design point and about 30% quicker. Ignored with every
+    # LoRA off, where the graph runs its own 20 steps.
+    steps: Literal[8, 12] = 12
     seed: Optional[int] = Field(default=None, ge=0, le=2**63 - 1)
     # Filming style the brief was drafted with. The studio owns the catalogue; the
     # server only records it, so a chat can restore its style on another device.
@@ -759,6 +763,7 @@ async def video_generations(
         style_lora=form_data.style_lora,
         detail_lora=form_data.detail_lora,
         on_queued=on_queued,
+        steps=form_data.steps,
     )
     generation_seconds = round(time.monotonic() - render_started, 1)
     generation_metadata = {
