@@ -214,6 +214,8 @@ Svelte’s `bind:value` on `<input type="number">` sets the bound variable to `n
 
 The host's ComfyUI is version 0.50.0, updated from 0.31.0 on 2026-12-30 by fast-forwarding its checkout to the `v0.50.0` tag and running `pip install -r requirements.txt`; PyTorch was not changed. The same text, reference and portrait workflows were run on both versions and gave the same pictures for the same seed. The package list from before the update is `C:\AI\ComfyUI-H3\rollback-0.31.0-pip-freeze.txt`; going back is `git checkout 2a68ce3` there, reinstalling `comfy-kitchen==0.2.28` and `comfy-aimdo==0.4.13`, and restarting ComfyUI. The sparse attention option needs 0.50.0.
 
+Every request the client makes goes under `/api` (`ComfyUIVideoClient.api_url`), because 0.50.0 logs the same routes without the prefix as deprecated and due for removal. 0.31.0 answers both forms too. The stand-in ComfyUI of the throwaway instance answers only under `/api`, so a request that loses the prefix fails there first.
+
 The installed tested models are:
 
 ```text

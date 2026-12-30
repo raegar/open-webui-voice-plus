@@ -616,7 +616,7 @@ def test_uploads_go_to_the_input_folder_and_never_ask_to_overwrite():
     session = FakeSession()
     _upload(session, b"picture", "last-frame.webp", "image/webp")
     method, url, kwargs = session.calls[0]
-    assert (method, url) == ("POST", "http://comfyui:8188/upload/image")
+    assert (method, url) == ("POST", "http://comfyui:8188/api/upload/image")
     assert kwargs["data"] == {"type": "input", "overwrite": "false"}
     name, data, content_type = kwargs["files"]["image"]
     assert (data, content_type) == (b"picture", "image/webp")

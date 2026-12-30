@@ -14,7 +14,7 @@
     - Hung: something holds the port but does not answer HTTP. On 2026-10-08 a
       ComfyUI process stuck in a GPU driver call (while loading a model) kept the
       port for 14 hours and answered nothing, and the old guard, which only looked
-      at the port, saw it as healthy. Now each tick asks /system_stats; after
+      at the port, saw it as healthy. Now each tick asks /api/system_stats; after
       FailuresBeforeRestart unanswered ticks in a row (about 10 minutes) it ends
       the process holding the port and relaunches. One slow tick during a heavy
       render is never enough.
@@ -86,9 +86,13 @@ function Set-Failures([int]$count) {
     Save-State $state
 }
 
+# Every request goes under /api. ComfyUI answers the same routes with and without
+# the prefix up to 0.50.0, which logs the bare ones as deprecated and due for
+# removal. Left on the bare routes after that, this guard would take a healthy
+# ComfyUI for a hung one and restart it every few ticks.
 function Invoke-Api([string]$path, [string]$method = 'GET', [string]$body = $null) {
     $request = @{
-        Uri = "http://127.0.0.1:${Port}$path"
+        Uri = "http://127.0.0.1:${Port}/api$path"
         Method = $method
         UseBasicParsing = $true
         TimeoutSec = $HttpTimeoutSec
@@ -162,7 +166,7 @@ function Invoke-IdleUnload([int]$processId) {
 
 function Test-Answering {
     try {
-        $response = Invoke-WebRequest -Uri "http://127.0.0.1:${Port}/system_stats" -UseBasicParsing -TimeoutSec $HttpTimeoutSec
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:${Port}/api/system_stats" -UseBasicParsing -TimeoutSec $HttpTimeoutSec
         return $response.StatusCode -eq 200
     } catch {
         return $false

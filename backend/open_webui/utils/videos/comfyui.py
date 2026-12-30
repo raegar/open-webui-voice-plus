@@ -788,6 +788,13 @@ class ComfyUIVideoClient:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
         self.base_url = base_url.rstrip("/")
+        # Every request goes under /api. ComfyUI answers the same routes with and
+        # without the prefix up to 0.50.0, which logs the unprefixed ones as
+        # deprecated and due for removal. A base URL that already ends in /api is
+        # used as it is.
+        self.api_url = (
+            self.base_url if self.base_url.endswith("/api") else f"{self.base_url}/api"
+        )
         self.timeout = timeout
         self.poll_interval = poll_interval
         self.session = session or requests.Session()
@@ -800,7 +807,7 @@ class ComfyUIVideoClient:
             return await asyncio.to_thread(
                 self.session.request,
                 method,
-                f"{self.base_url}{path}",
+                f"{self.api_url}{path}",
                 headers=self.headers,
                 **kwargs,
             )

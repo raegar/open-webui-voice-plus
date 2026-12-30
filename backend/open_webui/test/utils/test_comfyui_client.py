@@ -39,6 +39,13 @@ class FakeResponse:
         return self.payload
 
 
+def route(url):
+    """The route a request asked for, with the /api prefix every request must carry."""
+    path = url.split("8188", 1)[1]
+    assert path.startswith("/api/"), f"{path} was requested without the /api prefix"
+    return path[len("/api") :]
+
+
 class ScriptedSession:
     """Answers each request from a handler and records what was asked."""
 
@@ -51,11 +58,17 @@ class ScriptedSession:
         return self.handler(method, url, kwargs)
 
     def paths(self):
-        return [(method, url.split("8188", 1)[1]) for method, url, _ in self.calls]
+        return [(method, route(url)) for method, url, _ in self.calls]
 
 
 async def no_sleep(_):
     return None
+
+
+def test_a_base_url_that_already_ends_in_api_is_not_given_the_prefix_twice():
+    assert ComfyUIVideoClient("http://comfyui:8188").api_url == "http://comfyui:8188/api"
+    assert ComfyUIVideoClient("http://comfyui:8188/").api_url == "http://comfyui:8188/api"
+    assert ComfyUIVideoClient("http://comfyui:8188/api").api_url == "http://comfyui:8188/api"
 
 
 def make_client(handler, **kwargs):
@@ -397,7 +410,7 @@ class Comfy:
 
     def __call__(self, method, url, kwargs):
         if method == "POST":
-            self.posted.append((url.split("8188", 1)[1], kwargs.get("json")))
+            self.posted.append((route(url), kwargs.get("json")))
             if url.endswith("/queue") or url.endswith("/interrupt"):
                 # ComfyUI answers both with an empty 200.
                 return FakeResponse(None)

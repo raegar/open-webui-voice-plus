@@ -100,7 +100,7 @@ wait_healthy() {
 # 0 when ComfyUI is idle or not answering (then nothing can be rendering),
 # 1 when something is running or queued.
 comfyui_idle() {
-	body="$(curl -fsS --max-time 5 "$COMFYUI_URL/queue" 2>/dev/null | tr -d ' \t\r\n')" || return 0
+	body="$(curl -fsS --max-time 5 "$COMFYUI_URL/api/queue" 2>/dev/null | tr -d ' \t\r\n')" || return 0
 	case "$body" in
 	*'"queue_running":'*) ;;
 	*) return 0 ;; # whatever answered is not a ComfyUI queue

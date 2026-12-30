@@ -3,14 +3,16 @@
 It answers the handful of requests Video Studio makes, so the queue, the Stop
 button and the clean-up of uploaded files can be tried end to end with no GPU:
 
-    POST /upload/image   writes the file into the input folder, as ComfyUI does
-    POST /prompt         starts a "render" that takes RENDER_SECONDS
-    GET  /history/<id>   empty while it renders, then a finished or interrupted entry
-    GET  /queue          the render in progress
-    POST /queue          {"delete": [...]} drops a render that has not finished
-    POST /interrupt      ends the render in progress as interrupted
-    GET  /view           the "clip": a few bytes, not a playable video
-    POST /free           accepted
+    POST /api/upload/image   writes the file into the input folder, as ComfyUI does
+    POST /api/prompt         starts a "render" that takes RENDER_SECONDS
+    GET  /api/history/<id>   empty while it renders, then a finished or interrupted entry
+    GET  /api/queue          the render in progress
+    POST /api/queue          {"delete": [...]} drops a render that has not finished
+    POST /api/interrupt      ends the render in progress as interrupted
+    GET  /api/view           the "clip": a few bytes, not a playable video
+    POST /api/free           accepted
+
+The same routes without /api get a 404.
 
 Usage: python mock_comfyui.py PORT INPUT_DIR [RENDER_SECONDS]
 
@@ -57,8 +59,20 @@ class Handler(BaseHTTPRequestHandler):
     def _body(self) -> bytes:
         return self.rfile.read(int(self.headers.get("Content-Length") or 0))
 
-    def do_GET(self):
+    def _route(self):
+        """The route without its /api prefix, or None for a request that has none.
+
+        The real ComfyUI still answers both forms and logs the bare one as
+        deprecated. This stand-in refuses it, so a request that lost the prefix
+        fails here first.
+        """
         path = self.path.split("?", 1)[0]
+        return path[len("/api") :] if path.startswith("/api/") else None
+
+    def do_GET(self):
+        path = self._route()
+        if path is None:
+            return self._send({"error": "use the /api prefix"}, status=404)
         with LOCK:
             if path.startswith("/history/"):
                 prompt_id = path.rsplit("/", 1)[1]
@@ -99,8 +113,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "not found"}, status=404)
 
     def do_POST(self):
-        path = self.path.split("?", 1)[0]
+        path = self._route()
         body = self._body()
+        if path is None:
+            return self._send({"error": "use the /api prefix"}, status=404)
         if path == "/upload/image":
             message = BytesParser(policy=email_policy).parsebytes(
                 b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body
