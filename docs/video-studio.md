@@ -21,7 +21,7 @@ Flow:
 1. Choose a chat model and workflow mode: Text, Image (first frame), First + last frame, or Reference.
 2. Upload PNG/JPEG/WebP images (maximum 25 MB each). Images are kept in the browser as data URLs and sent only to the video endpoint; the prompt model receives metadata only (name, MIME type, dimensions, size, and role).
 3. Ask the selected chat model to draft an H3 prompt, edit/review the draft, and explicitly approve it.
-4. Choose aspect ratio (16:9, 9:16, 1:1), quality (0.2 or 0.4 MP), duration (3, 5, 10, or 15 seconds), and seed. A filming style (`src/lib/utils/videoStyles.ts`) can also be chosen; it is direction for the drafting model and only reaches the video through the drafted prompt.
+4. Choose aspect ratio (16:9, 9:16, 1:1), quality (0.2, 0.4 or 0.8 MP), duration (3, 5, 10, or 15 seconds), and seed. A filming style (`src/lib/utils/videoStyles.ts`) can also be chosen; it is direction for the drafting model and only reaches the video through the drafted prompt.
 5. Submit to ComfyUI. Progress/status and errors remain visible during the generation, which takes minutes (see the measured figures under [LoRA toggles](#lora-toggles-and-how-to-roll-back)).
 6. The resulting MP4 lands in its own **Current video** section, playable inline and downloadable.
 7. A separate **Video history** section below it lists previously generated videos loaded from the backend.
@@ -86,6 +86,16 @@ appears when motion and turbo are both off. Deeper fallbacks: image `open-webui-
 `known-good-minimax-20s` (`0c3b95302`). Measured: ~4 min per 10s clip at 20 steps,
 ~3 min with both LoRAs, audio and video both intact.
 
+### Ideas not taken up yet
+
+A public write-up by an H3 user (about 1,750 clips on a 16 GB card, December 2026) prompted the 0.8 MP level and the drafting rules. What it also used, and what each would need here:
+
+- **Sparse attention.** ComfyUI gained a core, experimental "Block Sparse Attention" node in September 2026 (`comfy_extras/nodes_sparse_attention.py`), with MiniMax H3 the first model supported. The write-up reports 0.8 MP falling from about 11 to 6.5 minutes with no visible difference on fixed seeds. The host's ComfyUI is version 0.31.0 and predates the node, so this needs a ComfyUI update first.
+- **Eight steps.** The turbo LoRA is an 8-step distillation and the write-up runs 8 steps in one pass. Here every LoRA path runs 12 (see above). Eight would cut a third off the render time; whether turbo at strength 0.5 holds up at 8 steps has not been looked at.
+- **Frame interpolation.** `FrameInterpolationModelLoader` and `FrameInterpolate` are core nodes and present on the host, but `models/frame_interpolation/` is empty. The documented model is `film_net_fp16.safetensors` from the `Comfy-Org/frame_interpolation` repository. The graph would decode, interpolate, and create the video at the multiplied frame rate.
+- **Upscaling.** `UpscaleModelLoader` and `ImageUpscaleWithModel` are present; `models/upscale_models/` is empty. The write-up's face-aware upscaler is its author's own tool and is not available.
+- **Other checkpoints.** The write-up uses a community fine-tune in place of the stock int8 model. The graph builder names the stock files; nothing else has been tried.
+
 ### Not yet exposed: ref_image_size
 
 The reference node takes `ref_image_size`, currently hardcoded to `"match"`. Its tooltip: `'max'` uses the reference pipeline's 2048px short edge for best identity fidelity, and because reference tokens ride through every sampling step, `'max'` can be several times slower. Worth exposing as a quality toggle if character likeness ever drifts. `ref_videos` and `ref_video_audios` are also unused and would allow motion/soundtrack references.
@@ -137,7 +147,7 @@ Generation:
 POST /api/v1/videos/generations
 ```
 
-Form fields include `prompt`, `mode` (`text` or `reference`), `aspect_ratio`, `megapixels` (`0.2` or `0.4`), `duration` (`3`, `5`, `10`, or `15`), `seed`, optional `first_frame_data_url`, optional `last_frame_data_url`, ordered `reference_image_data_urls` (or ordered `reference_images`, each `{file_id}` for a picture already on the server or `{data_url}` for a fresh one, which the studio uses so library pictures are not re-uploaded), voice references as `reference_audio_data_urls` or `reference_audio_file_ids`, and optional chat/message IDs. First-frame and first/last-frame workflows use `mode=text` and are inferred from the supplied frame fields. The LoRA fields are `turbo_lora`, `motion_lora`, `motion_lora_variant`, `style_lora` and `detail_lora`; `style` and `pov_subject` record the filming style the brief was drafted with.
+Form fields include `prompt`, `mode` (`text` or `reference`), `aspect_ratio`, `megapixels` (`0.2`, `0.4` or `0.8`), `duration` (`3`, `5`, `10`, or `15`), `seed`, optional `first_frame_data_url`, optional `last_frame_data_url`, ordered `reference_image_data_urls` (or ordered `reference_images`, each `{file_id}` for a picture already on the server or `{data_url}` for a fresh one, which the studio uses so library pictures are not re-uploaded), voice references as `reference_audio_data_urls` or `reference_audio_file_ids`, and optional chat/message IDs. First-frame and first/last-frame workflows use `mode=text` and are inferred from the supplied frame fields. The LoRA fields are `turbo_lora`, `motion_lora`, `motion_lora_variant`, `style_lora` and `detail_lora`; `style` and `pov_subject` record the filming style the brief was drafted with.
 
 Image data URLs are validated as PNG/JPEG/WebP and capped at 25 MB. A last frame requires a first frame. Raw data URLs are never written to generation metadata. Stored metadata includes prompt, mode, dimensions/settings, seed, frame-presence flags, and ownership.
 
@@ -186,10 +196,12 @@ Reference mode uses the official `MiniMaxH3ReferenceToVideo` graph and dedicated
 The resolution map is approximately:
 
 ```text
-16:9: 0.2 MP = 608x352, 0.4 MP = 864x480
-9:16: 0.2 MP = 352x608, 0.4 MP = 480x864
-1:1:  0.2 MP = 448x448, 0.4 MP = 640x640
+16:9: 0.2 MP = 608x352, 0.4 MP = 864x480, 0.8 MP = 1184x672
+9:16: 0.2 MP = 352x608, 0.4 MP = 480x864, 0.8 MP = 672x1184
+1:1:  0.2 MP = 448x448, 0.4 MP = 640x640, 0.8 MP = 896x896
 ```
+
+**0.8 MP is the high-quality level, added 2026-12-30; 0.2 and 0.4 MP are unchanged and 0.2 is still the default.** One measurement on the host's 16 GB card: a 10-second 16:9 text clip with turbo on (12 steps) took 12m49s at 0.8 MP, against about 2m40s at 0.4 MP, and the least free VRAM seen was 7 GB. Longer clips, reference mode and the 20-step path have not been timed at 0.8 MP. Because a render that outlives its timeout is lost to the studio, `_render_timeout` in `routers/videos.py` allows a 0.8 MP render three times `COMFYUI_VIDEO_TIMEOUT` (two hours on the live service). The model's own default size is 1344x768, a little above this level.
 
 Frame count is derived from duration at 24 fps and rounded to the workflow’s required 17-frame cadence. Do not change model/node names without checking the installed ComfyUI workflow and the focused tests.
 

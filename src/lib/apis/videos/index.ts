@@ -4,7 +4,7 @@ import { createJobId } from '$lib/utils/videoStudio/jobId';
 export type VideoGenerationOptions = {
 	mode?: 'text' | 'reference';
 	aspect_ratio: '16:9' | '9:16' | '1:1';
-	megapixels: 0.2 | 0.4;
+	megapixels: 0.2 | 0.4 | 0.8;
 	duration: 3 | 5 | 10 | 15;
 	seed?: number | string;
 	// Filming style id the brief was drafted with; recorded on the video.

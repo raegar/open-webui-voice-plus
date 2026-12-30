@@ -199,13 +199,19 @@ def apply_motion_loras(
     workflow[scheduler_node_id]["inputs"]["steps"] = MOTION_STEPS
     return workflow
 
+# Width and height must be multiples of 32. 0.8 MP is the high-quality level: about
+# twice the pixels of 0.4 MP, where small and distant faces hold together, at several
+# times the render time. docs/video-studio.md has the measured figures.
 RESOLUTIONS = {
     ("16:9", 0.2): (608, 352),
     ("16:9", 0.4): (864, 480),
+    ("16:9", 0.8): (1184, 672),
     ("9:16", 0.2): (352, 608),
     ("9:16", 0.4): (480, 864),
+    ("9:16", 0.8): (672, 1184),
     ("1:1", 0.2): (448, 448),
     ("1:1", 0.4): (640, 640),
+    ("1:1", 0.8): (896, 896),
 }
 
 

@@ -6,6 +6,7 @@ import pytest
 from open_webui.utils.videos.comfyui import (
     MOTION_LORA_NAME,
     MOTION_LORAS,
+    RESOLUTIONS,
     TURBO_LORA_NAME,
     ComfyUIVideoClient,
     build_minimax_h3_reference_workflow,
@@ -85,6 +86,39 @@ def test_build_workflow_wires_first_and_last_frames():
     assert workflow["115"]["inputs"]["image"] == "last.png"
     assert inputs["first_frame"] == ["114", 0]
     assert inputs["last_frame"] == ["115", 0]
+
+
+@pytest.mark.parametrize(
+    "aspect_ratio, size",
+    [("16:9", (1184, 672)), ("9:16", (672, 1184)), ("1:1", (896, 896))],
+)
+def test_the_high_quality_level_renders_at_about_0_8_megapixels(aspect_ratio, size):
+    text = build_minimax_h3_workflow("prompt", aspect_ratio, 0.8, 10, 42)
+    reference = build_minimax_h3_reference_workflow(
+        "prompt", aspect_ratio, 0.8, 10, 42, ["person.png"]
+    )
+    for inputs in (text["105:104"]["inputs"], reference["136"]["inputs"]):
+        assert (inputs["width"], inputs["height"]) == size
+
+
+def test_every_resolution_fits_the_model_and_its_label():
+    for (aspect_ratio, megapixels), (width, height) in RESOLUTIONS.items():
+        # MiniMaxH3ImageToVideo takes width and height in steps of 32.
+        assert width % 32 == 0 and height % 32 == 0
+        assert abs(width * height / 1_000_000 - megapixels) < 0.03
+        wide, tall = (int(part) for part in aspect_ratio.split(":"))
+        assert abs(width / height - wide / tall) < 0.06
+
+
+def test_the_earlier_quality_levels_are_unchanged():
+    assert {key: RESOLUTIONS[key] for key in RESOLUTIONS if key[1] != 0.8} == {
+        ("16:9", 0.2): (608, 352),
+        ("16:9", 0.4): (864, 480),
+        ("9:16", 0.2): (352, 608),
+        ("9:16", 0.4): (480, 864),
+        ("1:1", 0.2): (448, 448),
+        ("1:1", 0.4): (640, 640),
+    }
 
 
 def test_build_reference_workflow_wires_ordered_images():

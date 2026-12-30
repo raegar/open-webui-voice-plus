@@ -61,7 +61,9 @@
 
 	type FrameRole = 'first' | 'last';
 	type AspectRatio = '16:9' | '9:16' | '1:1';
-	type Megapixels = 0.2 | 0.4;
+	type Megapixels = 0.2 | 0.4 | 0.8;
+	const isMegapixels = (value: unknown): value is Megapixels =>
+		value === 0.2 || value === 0.4 || value === 0.8;
 	type Duration = 3 | 5 | 10 | 15;
 	type FrameAsset = {
 		name: string;
@@ -665,7 +667,7 @@ Whole-cast direction is on. The creative direction is one character's turn, so i
 			if (['16:9', '9:16', '1:1'].includes(source.aspect_ratio)) {
 				aspectRatio = source.aspect_ratio as AspectRatio;
 			}
-			if (source.megapixels === 0.2 || source.megapixels === 0.4) {
+			if (isMegapixels(source.megapixels)) {
 				megapixels = source.megapixels;
 			}
 			// The video cards sit below the settings panel, so bring the editor back into view.
@@ -1579,7 +1581,7 @@ Write the complete revised brief now.`
 		if (['16:9', '9:16', '1:1'].includes(video.aspect_ratio)) {
 			aspectRatio = video.aspect_ratio as AspectRatio;
 		}
-		if (video.megapixels === 0.2 || video.megapixels === 0.4) {
+		if (isMegapixels(video.megapixels)) {
 			megapixels = video.megapixels;
 		}
 		if ([3, 5, 10, 15].includes(video.duration)) {
@@ -1981,7 +1983,14 @@ Write the complete revised brief now.`
 							>
 								<option value={0.2}>0.2 MP - faster</option>
 								<option value={0.4}>0.4 MP - sharper</option>
+								<option value={0.8}>0.8 MP - high quality, much slower</option>
 							</select>
+							{#if megapixels === 0.8}
+								<span class="mt-1 block text-xs text-gray-500">
+									Small and distant faces hold together best here. It takes about five times
+									as long as 0.4 MP: a 10-second clip measured 13 minutes.
+								</span>
+							{/if}
 						</label>
 						<label class="block">
 							<span class="mb-1.5 block text-xs font-medium">Duration</span>

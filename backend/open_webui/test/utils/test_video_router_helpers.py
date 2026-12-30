@@ -677,3 +677,19 @@ def test_a_job_is_reported_without_its_payload(job_table):
     }
     waiting = videos._public_video_job("job-b", job_table["job-b"])
     assert (waiting["position"], waiting["started_at"], waiting["label"]) == (1, None, None)
+
+
+def test_a_high_quality_render_is_allowed_three_times_as_long():
+    assert videos._render_timeout(2400, 0.2) == 2400
+    assert videos._render_timeout(2400, 0.4) == 2400
+    assert videos._render_timeout(2400, 0.8) == 7200
+
+
+def test_the_request_takes_the_three_quality_levels_and_no_other():
+    for megapixels in (0.2, 0.4, 0.8):
+        form = videos.CreateVideoForm(prompt="a clip", megapixels=megapixels)
+        assert form.megapixels == megapixels
+    with pytest.raises(ValueError):
+        videos.CreateVideoForm(prompt="a clip", megapixels=0.6)
+    # Left out, a request still renders at the level it always did.
+    assert videos.CreateVideoForm(prompt="a clip").megapixels == 0.2

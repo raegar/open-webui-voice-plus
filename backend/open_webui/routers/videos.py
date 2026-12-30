@@ -70,7 +70,7 @@ class CreateVideoForm(BaseModel):
     reference_audio_data_urls: list[str] = Field(default_factory=list, max_length=3)
     reference_audio_file_ids: list[str] = Field(default_factory=list, max_length=3)
     aspect_ratio: Literal["16:9", "9:16", "1:1"] = "9:16"
-    megapixels: Literal[0.2, 0.4] = 0.2
+    megapixels: Literal[0.2, 0.4, 0.8] = 0.2
     duration: Literal[3, 5, 10, 15] = 3
     # LoRA path (euler / 12 steps / shift 6 whenever either is on).
     # Turbo defaults on: it is the speed win and has tested clean.
@@ -737,7 +737,9 @@ async def video_generations(
     client = ComfyUIVideoClient(
         request.app.state.config.COMFYUI_VIDEO_BASE_URL,
         request.app.state.config.COMFYUI_VIDEO_API_KEY,
-        request.app.state.config.COMFYUI_VIDEO_TIMEOUT,
+        _render_timeout(
+            request.app.state.config.COMFYUI_VIDEO_TIMEOUT, form_data.megapixels
+        ),
     )
     # Render time only: the job queue wait happens before this function is called.
     render_started = time.monotonic()
@@ -864,6 +866,19 @@ def _prune_video_jobs() -> None:
     ]
     for job_id in stale:
         VIDEO_GENERATION_JOBS.pop(job_id, None)
+
+
+# The configured timeout was set for renders of up to 0.4 MP. The same ten-second
+# clip measured 12m49s at 0.8 MP against about 2m40s at 0.4 MP (2026-12-30), and a
+# render that outlives its timeout is lost to the studio, so the high level is
+# allowed three times as long.
+HIGH_QUALITY_MEGAPIXELS = 0.8
+HIGH_QUALITY_TIMEOUT_FACTOR = 3
+
+
+def _render_timeout(configured: int, megapixels: float) -> int:
+    factor = HIGH_QUALITY_TIMEOUT_FACTOR if megapixels >= HIGH_QUALITY_MEGAPIXELS else 1
+    return int(configured) * factor
 
 
 def _video_client(request: Request) -> ComfyUIVideoClient:
