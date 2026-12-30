@@ -700,3 +700,8 @@ def test_the_request_takes_eight_or_twelve_steps_and_defaults_to_twelve():
     assert videos.CreateVideoForm(prompt="a clip", steps=8).steps == 8
     with pytest.raises(ValueError):
         videos.CreateVideoForm(prompt="a clip", steps=10)
+
+
+def test_sparse_attention_is_off_unless_the_request_asks_for_it():
+    assert videos.CreateVideoForm(prompt="a clip").sparse_attention is False
+    assert videos.CreateVideoForm(prompt="a clip", sparse_attention=True).sparse_attention

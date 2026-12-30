@@ -392,6 +392,48 @@ def test_an_unsupported_step_count_is_refused():
         build_minimax_h3_workflow("p", "9:16", 0.2, 10, 1, turbo_lora=True, steps=10)
 
 
+def test_sparse_attention_is_left_out_unless_asked_for():
+    workflow = build_minimax_h3_workflow("p", "9:16", 0.4, 10, 1, turbo_lora=True)
+    assert "906" not in workflow
+    assert all(n["class_type"] != "BlockSparseAttention" for n in workflow.values())
+
+
+def test_sparse_attention_goes_last_in_the_model_chain_and_changes_nothing_else():
+    dense = build_minimax_h3_workflow("p", "9:16", 0.4, 10, 1, turbo_lora=True)
+    sparse = build_minimax_h3_workflow(
+        "p", "9:16", 0.4, 10, 1, turbo_lora=True, sparse_attention=True
+    )
+    patch = sparse.pop("906")
+    assert patch["class_type"] == "BlockSparseAttention"
+    assert patch["inputs"]["model"] == ["903", 0]
+    assert patch["inputs"]["selection"] == "spark-attn"
+    assert patch["inputs"]["selection.keep_percent"] == 20.0
+    assert sparse["105:16"]["inputs"]["model"] == ["906", 0]
+    assert sparse["105:9"]["inputs"]["model"] == ["906", 0]
+    sparse["105:16"]["inputs"]["model"] = ["903", 0]
+    sparse["105:9"]["inputs"]["model"] = ["903", 0]
+    assert sparse == dense
+
+
+def test_sparse_attention_works_with_every_lora_off():
+    """It then patches the model straight from the loader, on the 20-step graph."""
+    workflow = build_minimax_h3_workflow("p", "9:16", 0.4, 10, 1, sparse_attention=True)
+    assert workflow["906"]["inputs"]["model"] == ["105:6", 0]
+    assert workflow["105:16"]["inputs"]["model"] == ["906", 0]
+    assert workflow["105:9"]["inputs"]["steps"] == 20
+
+
+def test_sparse_attention_applies_to_the_reference_workflow_too():
+    workflow = build_minimax_h3_reference_workflow(
+        "p", "9:16", 0.4, 10, 1, ["a.png"], turbo_lora=True, sparse_attention=True
+    )
+    assert workflow["906"]["inputs"]["model"] == ["903", 0]
+    assert workflow["126"]["inputs"]["model"] == ["906", 0]
+    assert workflow["124"]["inputs"]["model"] == ["906", 0]
+    # The reference rows stay exact, which is what keeps a likeness.
+    assert workflow["906"]["inputs"]["sink_conditioning"] == "exact_kv_and_rows"
+
+
 def test_loras_apply_to_the_reference_workflow_too():
     workflow = build_minimax_h3_reference_workflow(
         "p", "9:16", 0.2, 10, 1, ["a.png"], motion_lora=True, turbo_lora=True

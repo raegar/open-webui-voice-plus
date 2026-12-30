@@ -106,6 +106,13 @@ _LORA_TURBO_NODE = "902"
 _SHIFT_NODE = "903"
 _LORA_STYLE_NODE = "904"
 _LORA_DETAIL_NODE = "905"
+_SPARSE_ATTENTION_NODE = "906"
+# Block-sparse attention, ComfyUI's built-in "Model Sparse Attention" node (0.50.0 or
+# later; an older ComfyUI rejects a workflow that names it). spark-attn needs no
+# specially trained weights: each query block keeps this percentage of key blocks
+# exactly and sees the rest as one summary. 20 is the node's own default.
+SPARSE_ATTENTION_METHOD = "spark-attn"
+SPARSE_ATTENTION_KEEP_PERCENT = 20.0
 
 
 def apply_motion_loras(
@@ -210,6 +217,38 @@ def apply_motion_loras(
     workflow[scheduler_node_id]["inputs"]["steps"] = steps
     return workflow
 
+
+def apply_sparse_attention(workflow: dict, model_consumer_ids: "list[str]") -> dict:
+    """Put the sparse attention patch last in the model chain, after any LoRA and
+    the sigma shift, so it works the same with every LoRA on or off.
+
+    Everything but the method and its percentage is the node's default. Under
+    min_tokens the node leaves attention dense, so a short clip at 0.2 MP renders
+    exactly as it would without it. sink_conditioning keeps the text, voice and
+    reference rows exact, which is what holds a reference's likeness and the
+    generated sound together.
+    """
+    source = workflow[model_consumer_ids[0]]["inputs"]["model"]
+    workflow[_SPARSE_ATTENTION_NODE] = {
+        "inputs": {
+            "model": source,
+            "selection": SPARSE_ATTENTION_METHOD,
+            "selection.keep_percent": SPARSE_ATTENTION_KEEP_PERCENT,
+            "start_percent": 0.0,
+            "end_percent": 1.0,
+            "dense_blocks": "",
+            "min_tokens": 12288,
+            "extra_tokens": 256,
+            "sink_conditioning": "exact_kv_and_rows",
+            "verbose": False,
+        },
+        "class_type": "BlockSparseAttention",
+        "_meta": {"title": "Model Sparse Attention"},
+    }
+    for node_id in model_consumer_ids:
+        workflow[node_id]["inputs"]["model"] = [_SPARSE_ATTENTION_NODE, 0]
+    return workflow
+
 # Width and height must be multiples of 32. 0.8 MP is the high-quality level: about
 # twice the pixels of 0.4 MP, where small and distant faces hold together, at several
 # times the render time. docs/video-studio.md has the measured figures.
@@ -240,6 +279,7 @@ def build_minimax_h3_workflow(
     style_lora: Optional[str] = None,
     detail_lora: Optional[str] = None,
     steps: int = MOTION_STEPS,
+    sparse_attention: bool = False,
 ) -> dict:
     try:
         width, height = RESOLUTIONS[(aspect_ratio, megapixels)]
@@ -397,6 +437,8 @@ def build_minimax_h3_workflow(
         detail_lora,
         steps,
     )
+    if sparse_attention:
+        apply_sparse_attention(workflow, ["105:16", "105:9"])
 
     return workflow
 
@@ -415,6 +457,7 @@ def build_minimax_h3_reference_workflow(
     style_lora: Optional[str] = None,
     detail_lora: Optional[str] = None,
     steps: int = MOTION_STEPS,
+    sparse_attention: bool = False,
 ) -> dict:
     """Build the official MiniMax H3 Ref2VA image-reference graph."""
     if not 1 <= len(reference_image_names) <= 9:
@@ -586,6 +629,8 @@ def build_minimax_h3_reference_workflow(
         detail_lora,
         steps,
     )
+    if sparse_attention:
+        apply_sparse_attention(workflow, ["126", "124"])
 
     return workflow
 
@@ -981,6 +1026,7 @@ class ComfyUIVideoClient:
         detail_lora: Optional[str] = None,
         on_queued: Optional[Callable[[str], None]] = None,
         steps: int = MOTION_STEPS,
+        sparse_attention: bool = False,
     ) -> tuple[bytes, str, str]:
         """Render one clip. on_queued is called with ComfyUI's prompt id as soon as
         the workflow is accepted, so the caller can tell which prompt is its job.
@@ -1006,6 +1052,7 @@ class ComfyUIVideoClient:
                 detail_lora,
                 on_queued,
                 steps,
+                sparse_attention,
             )
 
     async def _render(
@@ -1027,6 +1074,7 @@ class ComfyUIVideoClient:
         detail_lora: Optional[str],
         on_queued: Optional[Callable[[str], None]],
         steps: int = MOTION_STEPS,
+        sparse_attention: bool = False,
     ) -> tuple[bytes, str, str]:
         first_frame_name = (
             await self.upload_image(*first_frame, uploads=uploads) if first_frame else None
@@ -1059,6 +1107,7 @@ class ComfyUIVideoClient:
                 style_lora=style_lora,
                 detail_lora=detail_lora,
                 steps=steps,
+                sparse_attention=sparse_attention,
             )
         else:
             workflow = build_minimax_h3_workflow(
@@ -1075,6 +1124,7 @@ class ComfyUIVideoClient:
                 style_lora=style_lora,
                 detail_lora=detail_lora,
                 steps=steps,
+                sparse_attention=sparse_attention,
             )
         prompt_id = await self.queue_prompt(workflow)
         if on_queued is not None:

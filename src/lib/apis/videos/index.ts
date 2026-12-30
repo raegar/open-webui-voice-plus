@@ -28,6 +28,8 @@ export type VideoGenerationOptions = {
 	turbo_lora?: boolean;
 	// Sampler steps while any LoRA is on. Left out, the server uses 12.
 	steps?: 8 | 12;
+	// ComfyUI's sparse attention patch. Left out, the server renders without it.
+	sparse_attention?: boolean;
 };
 
 export type VideoGenerationJob = {

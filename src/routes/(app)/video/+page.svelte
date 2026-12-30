@@ -198,6 +198,8 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	let turboLora = true;
 	// Sampler steps while any LoRA is on. Twelve is what every earlier clip used.
 	let samplerSteps: SamplerSteps = 12;
+	// ComfyUI's sparse attention patch: quicker, off unless ticked for this visit.
+	let sparseAttention = false;
 	$: loraPathActive =
 		motionLora || turboLora || styleLoraChoice !== 'off' || detailLoraChoice !== 'off';
 	let duration: Duration = 10;
@@ -1463,6 +1465,7 @@ Write the complete revised brief now.`
 				...(detailLoraChoice !== 'off' ? { detail_lora: detailLoraChoice } : {}),
 				turbo_lora: turboLora,
 				steps: samplerSteps,
+				...(sparseAttention ? { sparse_attention: true } : {}),
 				aspect_ratio: aspectRatio,
 				megapixels,
 				duration,
@@ -2276,7 +2279,29 @@ Write the complete revised brief now.`
 										? '12 is the setting used until now. 8 is what the turbo LoRA was made for and takes about 30% less time: a 10-second 0.4 MP clip measured 190 s against 270 s.'
 										: 'No effect with every LoRA off.'}
 								</span>
+								{#if loraPathActive && samplerSteps === 8 && workflowMode === 'reference'}
+									<span class="mt-0.5 block text-amber-700 dark:text-amber-400">
+										With reference pictures, 8 steps came out smeared or mesh-patterned in every
+										test, whatever the seed. 12 was clean.
+									</span>
+								{/if}
 							</fieldset>
+							<label class="flex items-start gap-2 text-xs">
+								<input
+									type="checkbox"
+									class="mt-0.5 size-3.5 accent-gray-700"
+									bind:checked={sparseAttention}
+								/>
+								<span>
+									<span class="font-medium">Sparse attention</span>
+									<span class="block text-gray-500">
+										Quicker, with a different picture from the same seed: a 10-second 0.4 MP
+										clip at 8 steps measured 110 s against 180 s, and with reference pictures at
+										12 steps 175 s against 280 s. Short low-resolution clips render unchanged.
+										Needs ComfyUI 0.50.0 or later.
+									</span>
+								</span>
+							</label>
 							<p class="text-[11px] text-gray-500">
 								{loraPathActive
 									? `euler / ${samplerSteps} steps / shift 6 — the same for every combination, so switching one changes only which weights load.`

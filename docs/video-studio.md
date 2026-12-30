@@ -85,6 +85,31 @@ faces and hands included; motion and sound were not judged. The same clip at 8 s
 at strength 1.0 instead of 0.5 took the same 190 s and looked slightly crisper in stills; turbo's
 strength is not a setting yet.
 
+Later tests the same day found where 8 steps falls down. In reference mode it came out smeared
+or covered in a mesh pattern in four clips out of four (0.2 MP with three seeds, at turbo
+strength 0.5 and 1.0, and 0.4 MP with one), where 12 steps on the same seed was clean; the
+studio shows a warning when 8 steps and reference pictures are chosen together. In text mode
+one seed of three gave a mesh-patterned hedge at 0.2 MP and the other two were clean, so there
+a new seed is the fix. ComfyUI 0.31.0 and 0.50.0 gave the same pictures for the same workflow
+and seed, so none of this came from the update.
+
+**Sparse attention** is a tick box under Steps, off by default and not remembered between
+visits. It is the `sparse_attention` form field and `apply_sparse_attention` in `comfyui.py`,
+which puts ComfyUI's core `BlockSparseAttention` node ("Model Sparse Attention", experimental)
+last in the model chain, after any LoRA and the sigma shift, so it works with every LoRA on or
+off. The method is `spark-attn` keeping 20% of key blocks, the node's default, which needs no
+specially trained weights; everything else is the node's default too, including
+`sink_conditioning`, which keeps the text, voice and reference rows exact. Under the node's
+`min_tokens` (12,288) attention stays dense, so a short clip at 0.2 MP renders exactly as
+without it; a 10-second 0.4 MP clip is about 30,000 tokens. **It needs ComfyUI 0.50.0 or
+later**: an older ComfyUI rejects the workflow, and the studio shows that as the job's error.
+Measured on the host's card (ComfyUI 0.50.0, 10 seconds, 0.4 MP, turbo on, warm): text mode at
+8 steps 179 s without and 111 s with; text mode at 12 steps 152 s with; reference mode at 12
+steps 282 s without and 176 s with. The picture from a given seed changes, as it does with any
+change to the model. Stills looked as clean with it as without; motion and sound are for the
+owner to judge. The node's other training-free method, `sol-attn`, took the same time and in
+the one clip tried left more clutter and a duplicated object, so it is not offered.
+
 Absent LoRAs are skipped rather than bypassed, so turbo-only chains straight from
 the UNet with no hmmotion node present. LoRA files live in
 `C:\AI\ComfyUI-H3\models\loras\`. Node ids differ between the text and reference
@@ -101,7 +126,7 @@ appears when motion and turbo are both off. Deeper fallbacks: image `open-webui-
 
 A public write-up by an H3 user (about 1,750 clips on a 16 GB card, December 2026) prompted the 0.8 MP level and the drafting rules. What it also used, and what each would need here:
 
-- **Sparse attention.** ComfyUI gained a core, experimental "Block Sparse Attention" node in September 2026 (`comfy_extras/nodes_sparse_attention.py`), with MiniMax H3 the first model supported. The write-up reports 0.8 MP falling from about 11 to 6.5 minutes with no visible difference on fixed seeds. The host's ComfyUI is version 0.31.0 and predates the node, so this needs a ComfyUI update first.
+- **New H3 nodes in ComfyUI 0.50.0.** The update that brought sparse attention also added `MiniMaxH3LatentUpscaleWithModel`, `MiniMaxH3ContextWindows`, `MiniMaxH3AddGuide`, `MiniMaxH3ImageConditioning` and `MiniMaxH3FunControlNetApply`. None is used or has been tried here.
 - **Frame interpolation.** `FrameInterpolationModelLoader` and `FrameInterpolate` are core nodes and present on the host, but `models/frame_interpolation/` is empty. The documented model is `film_net_fp16.safetensors` from the `Comfy-Org/frame_interpolation` repository. The graph would decode, interpolate, and create the video at the multiplied frame rate.
 - **Upscaling.** `UpscaleModelLoader` and `ImageUpscaleWithModel` are present; `models/upscale_models/` is empty. The write-up's face-aware upscaler is its author's own tool and is not available.
 - **Other checkpoints.** The write-up uses a community fine-tune in place of the stock int8 model. The graph builder names the stock files; nothing else has been tried.
@@ -157,7 +182,7 @@ Generation:
 POST /api/v1/videos/generations
 ```
 
-Form fields include `prompt`, `mode` (`text` or `reference`), `aspect_ratio`, `megapixels` (`0.2`, `0.4` or `0.8`), `duration` (`3`, `5`, `10`, or `15`), `steps` (`8` or `12`), `seed`, optional `first_frame_data_url`, optional `last_frame_data_url`, ordered `reference_image_data_urls` (or ordered `reference_images`, each `{file_id}` for a picture already on the server or `{data_url}` for a fresh one, which the studio uses so library pictures are not re-uploaded), voice references as `reference_audio_data_urls` or `reference_audio_file_ids`, and optional chat/message IDs. First-frame and first/last-frame workflows use `mode=text` and are inferred from the supplied frame fields. The LoRA fields are `turbo_lora`, `motion_lora`, `motion_lora_variant`, `style_lora` and `detail_lora`; `style` and `pov_subject` record the filming style the brief was drafted with.
+Form fields include `prompt`, `mode` (`text` or `reference`), `aspect_ratio`, `megapixels` (`0.2`, `0.4` or `0.8`), `duration` (`3`, `5`, `10`, or `15`), `steps` (`8` or `12`), `sparse_attention`, `seed`, optional `first_frame_data_url`, optional `last_frame_data_url`, ordered `reference_image_data_urls` (or ordered `reference_images`, each `{file_id}` for a picture already on the server or `{data_url}` for a fresh one, which the studio uses so library pictures are not re-uploaded), voice references as `reference_audio_data_urls` or `reference_audio_file_ids`, and optional chat/message IDs. First-frame and first/last-frame workflows use `mode=text` and are inferred from the supplied frame fields. The LoRA fields are `turbo_lora`, `motion_lora`, `motion_lora_variant`, `style_lora` and `detail_lora`; `style` and `pov_subject` record the filming style the brief was drafted with.
 
 Image data URLs are validated as PNG/JPEG/WebP and capped at 25 MB. A last frame requires a first frame. Raw data URLs are never written to generation metadata. Stored metadata includes prompt, mode, dimensions/settings, seed, frame-presence flags, and ownership.
 
@@ -186,6 +211,8 @@ The seed is returned as a string. JavaScript-safe random seeds are generated in 
 Svelte’s `bind:value` on `<input type="number">` sets the bound variable to `null`, not `''`, when the field is cleared. The Video Studio seed check must treat `null`/`undefined` and `''` alike as “no seed”; a bare `String(seed).trim()` turns `null` into the literal `"null"` and produces a spurious “Seed must be a non-negative whole number” error instead of a new random seed. The seed box is auto-repopulated with the seed that was used after each generation, so clearing it is the deliberate way to get a new one.
 
 ## ComfyUI assumptions
+
+The host's ComfyUI is version 0.50.0, updated from 0.31.0 on 2026-12-30 by fast-forwarding its checkout to the `v0.50.0` tag and running `pip install -r requirements.txt`; PyTorch was not changed. The same text, reference and portrait workflows were run on both versions and gave the same pictures for the same seed. The package list from before the update is `C:\AI\ComfyUI-H3\rollback-0.31.0-pip-freeze.txt`; going back is `git checkout 2a68ce3` there, reinstalling `comfy-kitchen==0.2.28` and `comfy-aimdo==0.4.13`, and restarting ComfyUI. The sparse attention option needs 0.50.0.
 
 The installed tested models are:
 

@@ -86,6 +86,10 @@ class CreateVideoForm(BaseModel):
     # is the turbo LoRA's design point and about 30% quicker. Ignored with every
     # LoRA off, where the graph runs its own 20 steps.
     steps: Literal[8, 12] = 12
+    # ComfyUI's sparse attention patch (needs ComfyUI 0.50.0 or later). Off is the
+    # render every earlier clip had. On, a 10-second 0.4 MP clip took about 40% less
+    # time; a clip too short to benefit renders unchanged.
+    sparse_attention: bool = False
     seed: Optional[int] = Field(default=None, ge=0, le=2**63 - 1)
     # Filming style the brief was drafted with. The studio owns the catalogue; the
     # server only records it, so a chat can restore its style on another device.
@@ -764,6 +768,7 @@ async def video_generations(
         detail_lora=form_data.detail_lora,
         on_queued=on_queued,
         steps=form_data.steps,
+        sparse_attention=form_data.sparse_attention,
     )
     generation_seconds = round(time.monotonic() - render_started, 1)
     generation_metadata = {
