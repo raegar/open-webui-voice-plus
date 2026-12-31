@@ -201,8 +201,9 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	// for. Only the tick box moves it: a choice made in Steps afterwards stays.
 	const stepsForTurbo = (turbo: boolean): SamplerSteps => (turbo ? 8 : 12);
 	let samplerSteps: SamplerSteps = stepsForTurbo(turboLora);
-	// ComfyUI's sparse attention patch: quicker, off unless ticked for this visit.
-	let sparseAttention = false;
+	// ComfyUI's sparse attention patch: quicker. On when the page opens; unticking it
+	// lasts for the visit.
+	let sparseAttention = true;
 	$: loraPathActive =
 		motionLora || turboLora || styleLoraChoice !== 'off' || detailLoraChoice !== 'off';
 	let duration: Duration = 10;

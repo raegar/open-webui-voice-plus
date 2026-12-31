@@ -101,8 +101,10 @@ one seed of three gave a mesh-patterned hedge at 0.2 MP and the other two were c
 a new seed is the fix. ComfyUI 0.31.0 and 0.50.0 gave the same pictures for the same workflow
 and seed, so none of this came from the update.
 
-**Sparse attention** is a tick box under Steps, off by default and not remembered between
-visits. It is the `sparse_attention` form field and `apply_sparse_attention` in `comfyui.py`,
+**Sparse attention** is a tick box under Steps. Since 2026-12-31 it is ticked when the page
+opens, after the owner's renders with it came out well; unticking it lasts for the visit. The
+server's own default is still off, so a video asked for in a regular chat renders without it.
+It is the `sparse_attention` form field and `apply_sparse_attention` in `comfyui.py`,
 which puts ComfyUI's core `BlockSparseAttention` node ("Model Sparse Attention", experimental)
 last in the model chain, after any LoRA and the sigma shift, so it works with every LoRA on or
 off. The method is `spark-attn` keeping 20% of key blocks, the node's default, which needs no
