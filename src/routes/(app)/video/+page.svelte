@@ -232,7 +232,12 @@ Never describe lipstick as smudged or smeared, and never describe skin, cheeks, 
 	// the rest of it alone. The brief it replaced is kept for one step of undo.
 	let revisionNotes = '';
 	let revising = false;
-	let revisionUndo: { prompt: string; notes: string } | null = null;
+	// notes is null for a change asked for with a button, which leaves the notes box alone.
+	let revisionUndo: { prompt: string; notes: string | null } | null = null;
+	// The one change with its own button, offered while the brief is over the
+	// spoken-word budget, because it was being typed into the notes box so often.
+	const REDUCE_DIALOGUE_NOTES = 'Reduce the dialogue without changing the meaning.';
+	let reducingDialogue = false;
 	let generating = false;
 	let submitting = false;
 	// How many times the currently approved prompt has been sent, and when last. Any edit
@@ -1070,9 +1075,11 @@ Write the final MiniMax H3 production brief now.`
 
 You are now revising a brief that already exists, not drafting a new one. The user message holds the current brief and a list of requested changes. Apply exactly those changes and nothing else: every sentence, tag, timestamp, section and line of dialogue the changes do not touch is carried over word for word. Do not polish, reorder, shorten or re-style untouched text. Where a change makes other parts of the brief inconsistent with it, such as a later shot that relies on something now removed, adjust those parts by the minimum needed. The format rules above and the hard constraints still bind the result; if a requested change would break one, apply it as far as the constraint allows. Output ONLY the complete revised brief, with no commentary and no list of what changed.`;
 
-	const revisePrompt = async () => {
+	// Applies the notes box, or `preset` in its place when a button asks for a change;
+	// a preset leaves whatever is typed in the notes box where it is.
+	const revisePrompt = async (preset?: string) => {
 		const brief = productionPrompt.trim();
-		const notes = revisionNotes.trim();
+		const notes = (preset ?? revisionNotes).trim();
 		if (!selectedModelId) {
 			toast.error('Select a chat model for prompt drafting.');
 			return;
@@ -1140,9 +1147,9 @@ Write the complete revised brief now.`
 				toast.info('The model returned the prompt unchanged. Try wording the change differently.');
 				return;
 			}
-			revisionUndo = { prompt: productionPrompt, notes: revisionNotes };
+			revisionUndo = { prompt: productionPrompt, notes: preset ? null : revisionNotes };
 			productionPrompt = revised;
-			revisionNotes = '';
+			if (!preset) revisionNotes = '';
 			promptApproved = false;
 			// Problems with the result show in the live warnings under the prompt.
 			toast.success('Changes applied. Review the prompt, then generate.');
@@ -1153,10 +1160,20 @@ Write the complete revised brief now.`
 		}
 	};
 
+	const reduceDialogue = async () => {
+		if (revising || drafting) return;
+		reducingDialogue = true;
+		try {
+			await revisePrompt(REDUCE_DIALOGUE_NOTES);
+		} finally {
+			reducingDialogue = false;
+		}
+	};
+
 	const undoRevision = () => {
 		if (!revisionUndo) return;
 		productionPrompt = revisionUndo.prompt;
-		revisionNotes = revisionUndo.notes;
+		if (revisionUndo.notes !== null) revisionNotes = revisionUndo.notes;
 		revisionUndo = null;
 		promptApproved = false;
 	};
@@ -2463,6 +2480,14 @@ Write the complete revised brief now.`
 								<li>
 									{promptSpokenWords} spoken words is over the {promptSpeechBudget} that fit in {duration}s.
 									Expect garbled speech.
+									<button
+										class="ml-1 rounded-lg border border-amber-300 px-2 py-0.5 font-medium hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-amber-800 dark:hover:bg-amber-900/40"
+										title={`Asks the prompt model: "${REDUCE_DIALOGUE_NOTES}"`}
+										disabled={revising || drafting || !selectedModelId}
+										on:click={reduceDialogue}
+									>
+										{reducingDialogue ? 'Reducing the dialogue...' : 'Reduce the dialogue'}
+									</button>
 								</li>
 							{/if}
 							{#if missingPictureCited}
@@ -2512,9 +2537,9 @@ Write the complete revised brief now.`
 										!selectedModelId ||
 										!productionPrompt.trim() ||
 										!revisionNotes.trim()}
-									on:click={revisePrompt}
+									on:click={() => revisePrompt()}
 								>
-									{revising ? 'Applying changes...' : 'Apply changes'}
+									{revising && !reducingDialogue ? 'Applying changes...' : 'Apply changes'}
 								</button>
 								{#if revisionUndo && !revising}
 									<button
